@@ -21,7 +21,14 @@ Wat in de workflows is aangepast (t.o.v. upstream):
 - `generator-windows.yml` signeert met **Azure Artifact Signing** via OIDC: eerst de losse
   exe/dll's vóór het inpakken, daarna `rustdesk.exe` (zelfuitpakkend) en de msi, en controleert
   daarna met `Get-AuthenticodeSignature` dat alles `Valid` is (anders faalt de build).
-  Repo-variabele `AZURE_SIGN=false` zet de oude `SIGN_BASE_URL`-route terug.
+  Repo-variabele `AZURE_SIGN=false` zet de oude `SIGN_BASE_URL`-route terug. Zonder msi faalt
+  de build (de msi installeert de dienst);
+- `docker-build.yml` draait alleen nog handmatig (geen image-push vanuit de fork).
+
+Wat in de webapp is aangepast: de publieke runner-paden zijn aan één lopende build gekoppeld
+(uploadtoken per build, zip alleen tijdens de build, cleanzip op de vastgelegde zip-naam),
+zie *Risico's open paden*. Nieuwe migratie `rdgenerator/migrations/0003_…`; die draait bij
+`docker compose up --build` vanzelf (`Dockerfile`: `manage.py migrate`).
 
 ## Runbook (Richard)
 
@@ -75,6 +82,13 @@ Waarden in `rdgen.env`: `SECRET_KEY`, `ZIP_PASSWORD` en `SH_SECRET` elk een eige
 willekeurige string (Bitwarden). **`SH_SECRET` nooit leeg**: dan gaat elke Windows-build naar
 `sh-generator-windows.yml`, die géén Azure-signing heeft. `GHBEARER` uit stap 5.
 Bijwerken later: `git pull && docker compose up -d --build`.
+
+Vangnet voor achtergebleven instellingen-zips (bv. een build die nooit startte), als
+`/etc/cron.d/rdgen-temp-zips`:
+
+```
+17 * * * * root find /opt/rdgen-eyemanage/eyemanage/deploy/data/temp_zips -maxdepth 1 -name 'secrets_*.zip' -mmin +180 -delete
+```
 
 Controle via web1: `https://rdgen.eyemanage.work/` vraagt om wachtwoord;
 `curl -s -o /dev/null -w '%{http_code}\n' 'https://rdgen.eyemanage.work/get_png?filename=x&uuid=x'`
@@ -146,8 +160,9 @@ workflows, go ahead and enable them*. Controleer dat `Custom Windows Client Gene
 4. Zelfde formulier, platform *macOS*, *Name for EXE file* `EyeManageSupport`. Resultaat:
    `EyeManageSupport-x86_64.dmg` en `EyeManageSupport-aarch64.dmg` (nog niet notarized).
 5. Testen op een schone Windows-machine: MSI installeren → `sc query EyeManageSupport` draait;
-   app toont alleen ID + eenmalig wachtwoord; Instellingen heeft geen tab Netwerk. Zie PRESET
-   §1 over de app-naam met spatie.
+   app toont alleen ID + eenmalig wachtwoord; Instellingen heeft geen tab Netwerk. Ook de exe
+   (`EyeManageSupport-install.exe`) op een tweede machine doorlopen. De klant ziet overal
+   `EyeManageSupport` (zonder spatie, PRESET §1).
 
 ### 11. macOS hersigneren op mac-studio
 
@@ -181,6 +196,31 @@ appl1), daarna `docker compose up -d` in `/opt/rustdesk`. Bestaande clients blij
 machine, zelfde poort 21117); bij een serververhuizing hoeft dan alleen DNS om. De EyeManage
 Support-client gebruikt de hostnaam al via `relay-server` in de override (PRESET §2),
 ongeacht deze instelling; voor de clients van onze eigen medewerkers geldt de serverwaarde.
+
+## Risico's open paden
+
+De runners hebben geen inloggegevens, dus vier paden staan zonder basic-auth open
+(`deploy/Caddyfile.rdgen`). Wat er nu tegen misbruik staat (`rdgenerator/views.py`):
+
+| Pad | Bescherming | Restrisico |
+|---|---|---|
+| `GET /get_zip` | alleen de zip-naam van een build die loopt (niet afgerond, < 12 uur oud); naam is willekeurig (`secrets_<uuid4>.zip`); inhoud AES met `ZIP_PASSWORD` | wie binnen dat venster de naam raadt, krijgt alleen versleutelde data |
+| `GET /get_png` | uuid- en bestandsnaamcontrole (`_safe_parts`) | iconen van een build zijn op te halen met uuid + naam; geen geheimen |
+| `POST /cleanzip` | uuid moet een geldige uuid zijn; verwijdert alleen de zip die bij die build is vastgelegd | wie een lopende uuid kent, kan de zip te vroeg weghalen: build faalt, geen lek |
+| `POST /save_custom_client` | `Authorization: Bearer <token>`: per build een willekeurig token, alleen als hash opgeslagen, aan de runner gegeven binnen de versleutelde zip; alleen tijdens een lopende build; Caddy: POST en max. 300 MB | wie `ZIP_PASSWORD` én een lopende zip heeft, kan een bestand voor die build uploaden. Daarom `ZIP_PASSWORD` behandelen als geheim (Bitwarden), niet hergebruiken |
+
+Overige maatregelen:
+- **Cron op appl1** (stap 4) ruimt zips ouder dan 3 uur op, ook als `cleanzip` nooit kwam.
+- **Branch protection op `master` van de fork** (Settings → Rules → Rulesets, branch `master`):
+  pull request verplicht, geen force-push, geen verwijderen, alleen Richard mag bypassen. Reden:
+  wat op master staat (workflows én `.github/patches/`, die elke build van master downloadt) draait
+  in environment `rustdesk-release` en mag via OIDC met ons certificaat signeren. Push op master =
+  willekeurige code signeren als Big Brain Systems.
+- `curl` in de workflows faalt niet op een HTTP-fout (geen `--fail`): een geweigerde upload
+  (403) geeft een groene run zonder bestand op de resultaatpagina. Bij "Missing files" in rdgen
+  eerst de step *send file to rdgen server* in de run bekijken.
+- Ongesigneerde routes (`generator-windows-x86.yml`, `sh-generator-windows.yml`) niet aan
+  klanten uitleveren (PRESET §5).
 
 ## Onderhoud
 

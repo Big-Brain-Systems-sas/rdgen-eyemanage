@@ -10,18 +10,24 @@
 # Wachtwoordhash maken:  caddy hash-password   (gebruikersnaam/hash in Bitwarden)
 #
 # Afscherming: alles achter basic-auth, BEHALVE de vier paden die de GitHub-runner zonder
-# inloggegevens aanroept (bron: rdgen/urls.py en .github/workflows):
+# inloggegevens aanroept (bron: rdgen/urls.py en .github/workflows). Wat rdgen zelf op die paden
+# controleert staat in rdgenerator/views.py; restrisico's: eyemanage/README.md, sectie
+# "Risico's open paden".
 #
-#   GET  /get_zip             .github/workflows/fetch-encrypted-secrets.yml: haalt de build-instellingen.
-#                             Het bestand is een AES-zip met ZIP_PASSWORD en heeft een willekeurige
-#                             naam (secrets_<uuid4>.zip); views.get_zip weigert paden buiten temp_zips/.
-#   GET  /get_png             workflow-steps "magick stuff", "logo stuff", privacy-scherm: haalt het
-#                             geüploade icoon/logo op (png/<uuid>/<naam>, gecontroleerd door _safe_parts).
-#   POST /cleanzip            workflow-step "Finalize and Cleanup zip/json": verwijdert de instellingen-zip
-#                             direct na het ophalen.
-#   POST /save_custom_client  workflow-step "send file to rdgen server": levert exe/msi/dmg af in
-#                             exe/<uuid>/. rdgen controleert hier geen token (zie README, risico's);
-#                             daarom alleen POST en een maximale bodygrootte.
+#   GET  /get_zip             .github/workflows/fetch-encrypted-secrets.yml (job setup): haalt de
+#                             build-instellingen. AES-zip met ZIP_PASSWORD, willekeurige naam
+#                             (secrets_<uuid4>.zip); rdgen levert hem alleen zolang de build loopt
+#                             (views.get_zip, _active_run) en weigert paden buiten temp_zips/.
+#   GET  /get_png             icoon/logo van de build: Windows steps "magick stuff" en "logo stuff",
+#                             macOS "Magick stuff for macOS" en "logo handling"; het privacy-scherm
+#                             alleen in third-party-RustDeskTempTopMostWindow.yml. Pad
+#                             png/<uuid>/<naam>, gecontroleerd door _safe_parts.
+#   POST /cleanzip            step "Finalize and Cleanup zip/json" in elke build-job (en de
+#                             TopMostWindow-job), na het uitpakken van het artifact: verwijdert precies
+#                             de zip die bij die build-uuid is vastgelegd (views.cleanup_secrets).
+#   POST /save_custom_client  step "send file to rdgen server": levert exe/msi/dmg af in exe/<uuid>/.
+#                             rdgen eist het uploadtoken van die build (Bearer, uit de versleutelde
+#                             zip) en een lopende build; Caddy beperkt tot POST en 300 MB.
 #
 # Bewust NIET open:
 #   /updategh   staat in rdgen/urls.py maar wordt door geen enkele workflow aangeroepen (status komt
@@ -34,17 +40,17 @@
 rdgen.eyemanage.work {
 	import transip_bbs_tls
 
-	request_body {
-		max_size 1GB
-	}
-
 	@runner_get {
 		method GET
 		path /get_zip /get_png
 	}
-	@runner_post {
+	@runner_upload {
 		method POST
-		path /cleanzip /save_custom_client
+		path /save_custom_client
+	}
+	@runner_cleanzip {
+		method POST
+		path /cleanzip
 	}
 	@blocked path /startgh* /creategh*
 
@@ -56,13 +62,28 @@ rdgen.eyemanage.work {
 		reverse_proxy 100.64.0.6:21130
 	}
 
-	handle @runner_post {
+	# Grootste build (msi/dmg) is ruim onder 300 MB.
+	handle @runner_upload {
+		request_body {
+			max_size 300MB
+		}
 		reverse_proxy 100.64.0.6:21130
 	}
 
+	handle @runner_cleanzip {
+		request_body {
+			max_size 1KB
+		}
+		reverse_proxy 100.64.0.6:21130
+	}
+
+	# Formulier met icoon/logo-upload.
 	handle {
 		basic_auth {
 			<gebruiker> <bcrypt-hash-van-caddy-hash-password>
+		}
+		request_body {
+			max_size 20MB
 		}
 		reverse_proxy 100.64.0.6:21130
 	}
