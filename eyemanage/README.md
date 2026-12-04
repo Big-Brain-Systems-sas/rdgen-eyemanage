@@ -216,9 +216,10 @@ Overige maatregelen:
   wat op master staat (workflows én `.github/patches/`, die elke build van master downloadt) draait
   in environment `rustdesk-release` en mag via OIDC met ons certificaat signeren. Push op master =
   willekeurige code signeren als Big Brain Systems.
-- `curl` in de workflows faalt niet op een HTTP-fout (geen `--fail`): een geweigerde upload
-  (403) geeft een groene run zonder bestand op de resultaatpagina. Bij "Missing files" in rdgen
-  eerst de step *send file to rdgen server* in de run bekijken.
+- De uploads naar `save_custom_client` in `generator-windows.yml` en `generator-macos.yml`
+  gebruiken `curl --fail-with-body`: een geweigerde upload (bv. 403, ongeldig token) maakt de job
+  rood, met de foutmelding van rdgen in het log. De overige generator-workflows (x86, linux,
+  android, sh) hebben dat niet; die gebruiken we niet.
 - Ongesigneerde routes (`generator-windows-x86.yml`, `sh-generator-windows.yml`) niet aan
   klanten uitleveren (PRESET §5).
 
