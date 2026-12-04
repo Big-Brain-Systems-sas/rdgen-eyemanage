@@ -43,14 +43,14 @@ Regels in rdgen zelf: `rdgenerator/views.py` in deze repo.
 | Self-hosted secret (`sh_secret_field`, als het formulier het toont) | **leeg laten** | gelijk aan `SH_SECRET` → `sh-generator-windows.yml`, die route heeft géén Azure-signing | `views.py:74-75`, `:331-333` |
 | Version | `1.5.3` | git-tag van RustDesk die gebouwd wordt | `forms.py:23`, workflow step *Checkout source code* |
 | Name for EXE file | Windows: `EyeManageSupport-install`; macOS: `EyeManageSupport` | bestandsnaam van exe/msi/dmg | `views.py:117` |
-| Custom App Name | `EyeManage Support` (zie waarschuwing hieronder) | `app-name` (top-level) + productnaam in de build zonder spatie: `EyeManageSupport` | `views.py:116`, `:209-210`; `src/common.rs:2628` |
+| Custom App Name | `EyeManageSupport` (zonder spatie, zie *App-naam* hieronder) | `app-name` (top-level) + productnaam in de build: `EyeManageSupport` | `views.py:116`, `:209-210`; `src/common.rs:2628` |
 | Connection direction | `Incoming Only` | `conn-type=incoming` (top-level) | `views.py:203-204`; `hbb_common/config.rs:2870` (`is_incoming_only`) |
 | Disable Installation | `No, enable installation` | geen `disable-installation` | `views.py:205-206`; `hbb_common/config.rs:2917` |
 | Disable Settings | `No, enable settings` | geen `disable-settings` (we verbergen alleen het netwerkdeel, §2) | `views.py:207-208` |
 | Host | `rustdesk.eyemanage.work` | ingebakken als standaardserver (sed op `rs-ny.rustdesk.com`) én `override-settings.custom-rendezvous-server` | workflow step *set server, serverPort, key, and apiserver*; `views.py:287-288`; `hbb_common/config.rs:116` |
 | Port | leeg (= `21116`) | rendezvous 21116, relay 21117, ws 21118/21119 | `views.py:99-100`, workflow zelfde step |
 | Key | `<HBBS_PUBLIC_KEY>`: inhoud van `id_ed25519.pub` van hbbs (vult Richard in, niet in git) | ingebakken als `RS_PUB_KEY` (sed) | `hbb_common/config.rs:117`; fallback `src/common.rs:2166-2176` |
-| API Server | leeg | rdgen vult `rustdesk.eyemanage.work:21114` in `override-settings.api-server`; er draait daar niets (geen api-server, besluit) | `views.py:103-104`, `:289` |
+| API Server | leeg | rdgen vult `rustdesk.eyemanage.work:21114` in `override-settings.api-server`; er draait daar niets (geen api-server, besluit). Wordt genegeerd door `register-device=N` (§2) | `views.py:103-104`, `:289` |
 | Custom URL for links / downloading new versions | leeg, of de downloadpagina zodra die bestaat | alleen linkteksten in de UI | workflow steps *change url / download link* |
 | Company name | `Big Brain Systems` | productinfo exe/msi | workflow step *change company name* |
 | Custom App Icon / Logo | EyeManage-icoon (PNG) indien gewenst | iconen | `views.py:162-183` |
@@ -61,15 +61,28 @@ Regels in rdgen zelf: `rdgenerator/views.py` in deze repo.
 | Hide connection window | uit | `allow-hide-cm=N` | `views.py:276-282` |
 | Remove new version notification | aan (wij bepalen updates zelf) | sed in Flutter-UI | workflow step *removeNewVersionNotif* |
 
-**Waarschuwing app-naam met spatie.** De productnaam in de build is altijd zonder spatie
-(`EyeManageSupport`, `views.py:116`), maar `app-name` uit custom_.txt (met spatie) wordt de
-runtime-naam (`src/common.rs:2628`) en die gebruikt Windows ongequote bij het zelf installeren
-van de dienst: `sc create {app_name} binpath= …` (`src/platform/windows.rs:4101`, 1.5.3).
-De MSI maakt de dienst onder de productnaam (`res/msi/Package/Components/RustDesk.wxs:18`).
-Met een spatie kan het installeren vanuit de app (en de controle "dienst geïnstalleerd?")
-dus misgaan. Advies: eerste build met `EyeManage Support`, op een testmachine zowel de MSI als
-`EyeManageSupport-install.exe` doorlopen en `sc query` controleren; werkt de dienst niet, dan
-`Custom App Name` = `EyeManageSupport`. Dat is een productkeuze voor Richard (open punt).
+**App-naam: `EyeManageSupport`, zonder spatie.** RustDesk kent één naam voor alles: de
+runtime-naam `APP_NAME` uit `app-name` (`src/common.rs:2628`, `get_app_name` `:1226-1228`).
+Met een spatie gaat het mis bij het zelf installeren van de dienst, want die wordt ongequote
+aangemaakt: `sc create {app_name} binpath= …` (`src/platform/windows.rs:4101`). Daarom intern
+`EyeManageSupport`, gelijk aan de productnaam die rdgen in de build zet (`views.py:116`).
+
+Waar ziet de klant de naam, en kan daar "EyeManage Support" met spatie staan? Onderzocht in
+1.5.3; alle plekken lezen dezelfde naam als de dienst:
+
+| Plek | Bron van de naam | Bewijs |
+|---|---|---|
+| Venstertitel | `bind.mainGetAppNameSync()` = `APP_NAME` | `flutter/lib/main.dart:498-500` |
+| Tray-tooltip | `crate::get_app_name()` | `src/tray.rs:83-93` |
+| Snelkoppelingen (bureaublad, Start-menu) | `{app_name}.lnk`, `Uninstall {app_name}.lnk` | `src/platform/windows.rs:1681`, `:1685`, `:1705-1706` |
+| Programma's en onderdelen (installatie via exe) | `DisplayName` = `app_name` | `src/platform/windows.rs:1784` |
+| Programma's en onderdelen + dienst (installatie via msi) | `Product` = `--app-name` uit de workflow (`env.appname`, zonder spatie); dezelfde variabele is de dienstnaam | `res/msi/preprocess.py:252`; `res/msi/Package/Components/RustDesk.wxs:18` |
+| Bestandseigenschappen exe, teksten in de app | sed met `env.appname` (zonder spatie) | workflow step *change appname to custom* |
+
+Alleen de weergavenaam van de dienst (`DisplayName= "{app_name} Service"`) is gequote, maar
+die zie je alleen in `services.msc`. Conclusie: zonder bronpatch is er geen aparte weergavenaam;
+"EyeManage Support" met spatie kan alleen met een extra patch op titel, tray, snelkoppelingen,
+ARP en msi-`Product` die de dienstnaam ongemoeid laat. Niet gebouwd (open punt voor Richard).
 
 ## 2. Tekstvak "Override settings"
 
@@ -85,6 +98,7 @@ hide-server-settings=Y
 hide-proxy-settings=Y
 hide-websocket-settings=Y
 disable-change-permanent-password=Y
+register-device=N
 ```
 
 | Sleutel = waarde | Waarom | Bewijs (RustDesk 1.5.3) |
@@ -96,9 +110,10 @@ disable-change-permanent-password=Y
 | `hide-network-settings=Y` | Tab Netwerk in Instellingen verbergen. | `keys.rs:120`, in `KEYS_BUILDIN_SETTINGS` `:348`; `flutter/lib/desktop/pages/desktop_setting_page.dart:74-76` |
 | `hide-server-settings=Y`, `hide-proxy-settings=Y`, `hide-websocket-settings=Y` | Ook de losse server-/proxy-/websocket-blokken weg (mobiel/oudere UI en de netwerkpagina zelf). | `keys.rs:121`, `:122`, `:124`, in `KEYS_BUILDIN_SETTINGS` `:349-352`; `desktop_setting_page.dart:1832-1840` |
 | `disable-change-permanent-password=Y` | Knop "permanent wachtwoord instellen" weg. | `hbb_common/config.rs:2978`, `keys.rs:369` |
+| `register-device=N` | Geen api-server (besluit): de client meldt zich nergens aan en doet geen heartbeat/sync naar `:21114`. `get_api_server` geeft dan altijd een lege string, dus de `api-server` die rdgen zet wordt genegeerd. | in `KEYS_BUILDIN_SETTINGS` `keys.rs:365`; `Config::no_register_device()` `hbb_common/config.rs:1303-1310` (leest `BUILTIN_SETTINGS`, waarde `N`); `get_api_server` `src/common.rs:1270-1273` |
 
 Al door rdgen zelf vast gezet (niets extra nodig): `custom-rendezvous-server`
-(`views.py:288`), `api-server` (`:289`), `allow-remote-config-modification=N` (`:273`),
+(`views.py:288`), `api-server` (`:289`, genegeerd door `register-device=N`), `allow-remote-config-modification=N` (`:273`),
 `hide-powered-by-me=Y` (`:225`).
 
 Bewust **niet** in de preset (keuze voor Richard, zie README open punten):
@@ -139,7 +154,7 @@ Verwacht (key ingekort):
 ```json
 {
   "conn-type": "incoming",
-  "app-name": "EyeManage Support",
+  "app-name": "EyeManageSupport",
   "override-settings": {
     "hide-powered-by-me": "Y",
     "approve-mode": "password",
@@ -153,12 +168,26 @@ Verwacht (key ingekort):
     "hide-server-settings": "Y",
     "hide-proxy-settings": "Y",
     "hide-websocket-settings": "Y",
-    "disable-change-permanent-password": "Y"
+    "disable-change-permanent-password": "Y",
+    "register-device": "N"
   },
   "default-settings": { "verification-method": "use-temporary-password" }
 }
 ```
 
 (plus de `enable-*`-, `access-mode`- en `enable-lan-discovery`-regels die rdgen altijd zet).
+`api-server` staat er nog in, maar wordt door `register-device=N` genegeerd
+(`src/common.rs:1270-1273`).
 Op de client: Instellingen heeft geen tab Netwerk, onder Beveiliging is "Eenmalig wachtwoord"
 vast gekozen en grijs, en het hoofdscherm toont alleen ID + eenmalig wachtwoord.
+
+## 5. Welke builds zijn gesigneerd
+
+Alleen *Windows 64Bit* via `generator-windows.yml` (Azure Artifact Signing) en macOS na
+`macos/sign-notarize.sh`. **Ongesigneerd** blijven:
+- *Windows 32Bit* (`generator-windows-x86.yml`): geen Azure-stappen, alleen de oude
+  `SIGN_BASE_URL`-route, die wij niet inrichten;
+- elke build waarbij het formulierveld `sh_secret_field` gelijk is aan `SH_SECRET`
+  (`views.py:74-75`): die gaat naar `sh-generator-windows.yml`, ook zonder Azure-stappen.
+  Daarom `SH_SECRET` altijd een lange willekeurige waarde en het veld leeg laten.
+Deze builds niet aan klanten uitleveren.
