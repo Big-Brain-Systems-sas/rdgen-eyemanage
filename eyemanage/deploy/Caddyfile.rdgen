@@ -1,0 +1,69 @@
+# =============================================================================
+# Caddy-siteblok voor rdgen (EyeManage Support client-generator) op bigbrainsystems-web1.
+#
+# PUBLIEKE site: de GitHub-runners moeten hem bereiken. Daarom GEEN `bind 100.64.0.3`
+# (dat is alleen voor VPN-sites zoals rdpanel/logs) en DNS-record naar het publieke IP van web1.
+# Upstream: rdgen-container op appl1, Tailscale 100.64.0.6:21130 (eyemanage/deploy/compose.yml).
+#
+# Toevoegen aan /etc/caddy/Caddyfile, dan:
+#   caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
+# Wachtwoordhash maken:  caddy hash-password   (gebruikersnaam/hash in Bitwarden)
+#
+# Afscherming: alles achter basic-auth, BEHALVE de vier paden die de GitHub-runner zonder
+# inloggegevens aanroept (bron: rdgen/urls.py en .github/workflows):
+#
+#   GET  /get_zip             .github/workflows/fetch-encrypted-secrets.yml: haalt de build-instellingen.
+#                             Het bestand is een AES-zip met ZIP_PASSWORD en heeft een willekeurige
+#                             naam (secrets_<uuid4>.zip); views.get_zip weigert paden buiten temp_zips/.
+#   GET  /get_png             workflow-steps "magick stuff", "logo stuff", privacy-scherm: haalt het
+#                             geüploade icoon/logo op (png/<uuid>/<naam>, gecontroleerd door _safe_parts).
+#   POST /cleanzip            workflow-step "Finalize and Cleanup zip/json": verwijdert de instellingen-zip
+#                             direct na het ophalen.
+#   POST /save_custom_client  workflow-step "send file to rdgen server": levert exe/msi/dmg af in
+#                             exe/<uuid>/. rdgen controleert hier geen token (zie README, risico's);
+#                             daarom alleen POST en een maximale bodygrootte.
+#
+# Bewust NIET open:
+#   /updategh   staat in rdgen/urls.py maar wordt door geen enkele workflow aangeroepen (status komt
+#               uit de GitHub-API, views._get_run_status); open zou een onbeveiligde schrijfactie zijn.
+#   /startgh    start een workflow met willekeurige invoer met onze GHBEARER-token: geblokkeerd.
+#   /creategh   geen echte view (functie met verplicht argument): geblokkeerd.
+#   /, /generator, /check_for_file, /download, /api/generate, /api/status: alleen voor ons,
+#               achter basic-auth (/api/generate start builds zonder eigen authenticatie).
+# =============================================================================
+rdgen.eyemanage.work {
+	import transip_bbs_tls
+
+	request_body {
+		max_size 1GB
+	}
+
+	@runner_get {
+		method GET
+		path /get_zip /get_png
+	}
+	@runner_post {
+		method POST
+		path /cleanzip /save_custom_client
+	}
+	@blocked path /startgh* /creategh*
+
+	handle @blocked {
+		respond 404
+	}
+
+	handle @runner_get {
+		reverse_proxy 100.64.0.6:21130
+	}
+
+	handle @runner_post {
+		reverse_proxy 100.64.0.6:21130
+	}
+
+	handle {
+		basic_auth {
+			<gebruiker> <bcrypt-hash-van-caddy-hash-password>
+		}
+		reverse_proxy 100.64.0.6:21130
+	}
+}
