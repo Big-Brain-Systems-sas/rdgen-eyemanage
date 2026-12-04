@@ -804,8 +804,8 @@ jobs:
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v3
 
+      # EyeManage: the msi installs and starts the service, so a missing msi fails the build.
       - name: Build msi
-        continue-on-error: true
         if: env.UPLOAD_ARTIFACT == 'true'
         env:
           APP_VERSION: ${{ inputs.app_version }}
@@ -823,8 +823,11 @@ jobs:
           } else {
             python preprocess.py --app-name "${{ env.appname }}" --arp -d ../../rustdesk
           }
+          if ($LASTEXITCODE -ne 0) { throw "preprocess.py failed ($LASTEXITCODE)" }
           nuget restore msi.sln
+          if ($LASTEXITCODE -ne 0) { throw "nuget restore failed ($LASTEXITCODE)" }
           msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { throw "msbuild failed ($LASTEXITCODE)" }
           cp ./Package/bin/x64/Release/en-us/Package.msi ../../SignOutput/rustdesk-latest.msi
           mv ./Package/bin/x64/Release/en-us/Package.msi ../../SignOutput/rustdesk.msi
           sha256sum ../../SignOutput/rustdesk.msi
@@ -864,7 +867,7 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Test-Path ./SignOutput/rustdesk.exe)) { Write-Error "SignOutput/rustdesk.exe missing"; exit 1 }
-          if (-not (Test-Path ./SignOutput/rustdesk.msi)) { Write-Host "::warning::No msi built - only the exe is delivered (no service install via msi)" }
+          if (-not (Test-Path ./SignOutput/rustdesk.msi)) { Write-Error "SignOutput/rustdesk.msi missing - the msi (service install) is required"; exit 1 }
           $bad = 0
           Get-ChildItem -Path ./SignOutput -File | Where-Object { $_.Extension -in '.exe', '.msi' } | ForEach-Object {
             $s = Get-AuthenticodeSignature $_.FullName
