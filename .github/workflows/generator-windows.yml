@@ -44,6 +44,19 @@ env:
   UPLOAD_ARTIFACT: 'true'
   SIGN_BASE_URL: "${{ secrets.SIGN_BASE_URL }}"
   STATUS_URL: "${{ secrets.GENURL }}/updategh"
+  # EyeManage Support: Authenticode via Azure Artifact Signing (account BigBrainSystems,
+  # North Europe). Login with OIDC against the app registration's federated credential
+  # for subject repo:Big-Brain-Systems-sas@321099669/rdgen-eyemanage@1483691597:environment:rustdesk-release,
+  # so there is no Azure secret in GitHub. These IDs are not secrets.
+  # Repository variable AZURE_SIGN=false switches back to the old SIGN_BASE_URL route
+  # (unsigned when that is not configured either). Anything else = Azure (default).
+  AZURE_SIGN: "${{ vars.AZURE_SIGN != 'false' }}"
+  AZURE_CLIENT_ID: 505ac203-9e7c-4bb2-a90f-5f77fe01ca32
+  AZURE_TENANT_ID: f358b89b-b364-437d-a47c-a44eea41cb39
+  AZURE_SUBSCRIPTION_ID: 0e86d453-3de2-4c6a-b9e4-b893a65e838f
+  AZURE_SIGN_ENDPOINT: https://neu.codesigning.azure.net
+  AZURE_SIGN_ACCOUNT: BigBrainSystems
+  AZURE_SIGN_PROFILE: "${{ vars.AZURE_SIGN_PROFILE || 'EyeManageStation' }}"
 
 
 jobs:
@@ -75,6 +88,12 @@ jobs:
     name: Build Windows
     needs: [build-RustDeskTempTopMostWindow, generate-bridge, setup]
     runs-on: ${{ matrix.job.os }}
+    # The OIDC subject carries this environment; the environment itself limits
+    # deployments to the master branch (Settings -> Environments -> rustdesk-release).
+    environment: rustdesk-release
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -674,13 +693,74 @@ jobs:
           name: topmostwindow-artifacts
           path: "./rustdesk"
       
+      # Inner binaries are signed before they are packed into the self-extracting
+      # exe and the msi, otherwise the installed/extracted files stay unsigned.
+      - name: Select inner binaries for Azure signing
+        id: inner_sign
+        if: env.AZURE_SIGN == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $all = Get-ChildItem -Path ./rustdesk -File | Where-Object { $_.Extension -in '.exe', '.dll' }
+          if (-not $all) { throw "No exe/dll found in ./rustdesk - build output missing" }
+          # Files that already carry a valid signature of their publisher keep it.
+          $todo = $all | Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' }
+          Write-Host "Top-level exe/dll: $($all.Count), to sign: $($todo.Count)"
+          $todo | ForEach-Object { Write-Host "  $($_.Name)" }
+          "files=$(($todo | ForEach-Object { $_.FullName }) -join ',')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      # Log in right before signing: the az CLI token from an OIDC login cannot be
+      # refreshed after the federated assertion expires, and the build above takes long.
+      - name: Azure login (OIDC) for inner binaries
+        if: env.AZURE_SIGN == 'true' && steps.inner_sign.outputs.files != ''
+        uses: azure/login@v3
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign inner binaries (Azure Artifact Signing)
+        if: env.AZURE_SIGN == 'true' && steps.inner_sign.outputs.files != ''
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ env.AZURE_SIGN_ENDPOINT }}
+          signing-account-name: ${{ env.AZURE_SIGN_ACCOUNT }}
+          certificate-profile-name: ${{ env.AZURE_SIGN_PROFILE }}
+          files: ${{ steps.inner_sign.outputs.files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+
+      - name: Verify inner signatures
+        if: env.AZURE_SIGN == 'true'
+        shell: pwsh
+        run: |
+          $bad = 0
+          Get-ChildItem -Path ./rustdesk -File | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object {
+            $s = Get-AuthenticodeSignature $_.FullName
+            '{0,-45} {1,-12} {2}' -f $_.Name, $s.Status, $s.SignerCertificate.Subject
+            if ($s.Status -ne 'Valid') { $bad++ }
+          }
+          if ($bad -gt 0) { Write-Error "$bad inner binaries without a valid Authenticode signature"; exit 1 }
+
       - name: zip dlls
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
           Compress-Archive -Path ./rustdesk/*.dll, ./rustdesk/*.exe -DestinationPath ./rustdesk/unsigned_files.zip -CompressionLevel Fastest
 
       - name: sign dlls
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: bash
         run: |
@@ -695,6 +775,7 @@ jobs:
           fi
 
       - name: unzip dlls
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -748,13 +829,59 @@ jobs:
           mv ./Package/bin/x64/Release/en-us/Package.msi ../../SignOutput/rustdesk.msi
           sha256sum ../../SignOutput/rustdesk.msi
 
+      - name: Azure login (OIDC) for installers
+        if: env.AZURE_SIGN == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign exe and msi (Azure Artifact Signing)
+        if: env.AZURE_SIGN == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ env.AZURE_SIGN_ENDPOINT }}
+          signing-account-name: ${{ env.AZURE_SIGN_ACCOUNT }}
+          certificate-profile-name: ${{ env.AZURE_SIGN_PROFILE }}
+          files-folder: ${{ github.workspace }}\SignOutput
+          files-folder-filter: exe,msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+
+      - name: Verify installer signatures
+        if: env.AZURE_SIGN == 'true'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path ./SignOutput/rustdesk.exe)) { Write-Error "SignOutput/rustdesk.exe missing"; exit 1 }
+          if (-not (Test-Path ./SignOutput/rustdesk.msi)) { Write-Host "::warning::No msi built - only the exe is delivered (no service install via msi)" }
+          $bad = 0
+          Get-ChildItem -Path ./SignOutput -File | Where-Object { $_.Extension -in '.exe', '.msi' } | ForEach-Object {
+            $s = Get-AuthenticodeSignature $_.FullName
+            '{0,-30} {1,-12} {2}' -f $_.Name, $s.Status, $s.SignerCertificate.Subject
+            if ($s.Status -ne 'Valid') { $bad++ }
+          }
+          if ($bad -gt 0) { Write-Error "$bad installers without a valid Authenticode signature"; exit 1 }
+
       - name: zip exe and msi
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
           Compress-Archive -Path ./SignOutput/*.exe, ./SignOutput/*.msi -DestinationPath ./SignOutput/unsigned_files.zip -CompressionLevel Fastest
 
       - name: sign exe and msi
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: bash
         run: |
@@ -769,6 +896,7 @@ jobs:
           fi
 
       - name: unzip exe and msi
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
