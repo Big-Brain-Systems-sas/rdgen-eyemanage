@@ -170,3 +170,78 @@ class AdvancedKeysCatalogTests(SimpleTestCase):
         for item in ADVANCED_KEYS:
             if item.get('owned'):
                 self.assertIn(item['owned'], sections, item['key'])
+
+
+@override_settings(GENURL='https://rdgen.example.com', PROTOCOL='https')
+class RunnerEndpointTests(TestCase):
+    """EyeManage: the public runner endpoints only serve a running build, and
+    save_custom_client needs the per-build token from the encrypted zip."""
+
+    def setUp(self):
+        cwd = os.getcwd()
+        tmp = tempfile.TemporaryDirectory()
+        os.chdir(tmp.name)
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, cwd)
+        github = mock.Mock(status_code=200)
+        github.json.return_value = {'workflow_run_id': 42, 'html_url': ''}
+        with mock.patch('rdgenerator.views.requests.post', return_value=github) as post:
+            self.client.post('/generator', {
+                'platform': 'windows', 'version': '1.5.3', 'exename': 'client',
+                'direction': 'incoming', 'installation': 'installationY',
+                'settings': 'settingsY', 'theme': 'system', 'themeDorO': 'default',
+                'passApproveMode': 'password', 'permissionsType': 'custom',
+            }, HTTP_HOST='127.0.0.1')
+        self.zip_file = json.loads(post.call_args.kwargs['json']['inputs']['zip_url'])['file']
+        with pyzipper.AESZipFile(os.path.join('temp_zips', self.zip_file)) as zf:
+            zf.setpassword(settings.ZIP_PASSWORD.encode())
+            data = json.loads(zf.read('secrets.json'))
+        self.uuid = data['uuid']
+        self.token = data['token']
+
+    def _upload(self, token=None, name='client.exe'):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        extra = {'HTTP_AUTHORIZATION': f'Bearer {token}'} if token is not None else {}
+        return self.client.post('/save_custom_client', {
+            'uuid': self.uuid, 'file': SimpleUploadedFile(name, b'MZ'),
+        }, **extra)
+
+    def test_one_run_row_with_token_hash_and_zip(self):
+        from .models import GithubRun
+        runs = GithubRun.objects.filter(uuid=self.uuid)
+        self.assertEqual(runs.count(), 1)
+        self.assertEqual(runs[0].status, 'in_progress')
+        self.assertEqual(runs[0].github_run_id, 42)
+        self.assertEqual(runs[0].zip_file, self.zip_file)
+        self.assertNotEqual(runs[0].token_hash, self.token)
+
+    def test_get_zip_only_for_running_build(self):
+        self.assertEqual(self.client.get('/get_zip', {'filename': self.zip_file}).status_code, 200)
+        self.assertEqual(self.client.get('/get_zip', {'filename': 'secrets_x.zip'}).status_code, 403)
+        from .models import GithubRun
+        GithubRun.objects.filter(uuid=self.uuid).update(status='success')
+        self.assertEqual(self.client.get('/get_zip', {'filename': self.zip_file}).status_code, 403)
+
+    def test_upload_needs_valid_token(self):
+        self.assertEqual(self._upload().status_code, 403)
+        self.assertEqual(self._upload('wrong').status_code, 403)
+        self.assertEqual(self._upload(self.token).status_code, 200)
+        self.assertTrue(os.path.isfile(os.path.join('exe', self.uuid, 'client.exe')))
+
+    def test_upload_refused_after_build_finished(self):
+        from .models import GithubRun
+        GithubRun.objects.filter(uuid=self.uuid).update(status='failure')
+        self.assertEqual(self._upload(self.token).status_code, 403)
+
+    def test_cleanzip_removes_exactly_the_recorded_zip(self):
+        other = os.path.join('temp_zips', f'secrets_{self.uuid}_other.zip')
+        open(other, 'wb').close()
+        bad = self.client.post('/cleanzip', data=json.dumps({'uuid': self.uuid[:8]}),
+                               content_type='application/json')
+        self.assertEqual(bad.status_code, 400)
+        self.assertTrue(os.path.isfile(other))
+        ok = self.client.post('/cleanzip', data=json.dumps({'uuid': self.uuid}),
+                              content_type='application/json')
+        self.assertEqual(ok.status_code, 200)
+        self.assertFalse(os.path.isfile(os.path.join('temp_zips', self.zip_file)))
+        self.assertTrue(os.path.isfile(other))

@@ -12,6 +12,10 @@ import base64
 import json
 import uuid
 import pyzipper
+import hashlib
+import hmac
+from datetime import timedelta
+from django.utils import timezone
 from django.conf import settings as _settings
 from django.db.models import Q
 from .forms import GenerateForm, HEX_COLOR_RE
@@ -33,6 +37,24 @@ def _safe_parts(uuid_val, filename):
     if filename is not None and (not _NAME_RE.match(filename) or filename.startswith('.')):
         return False
     return True
+
+
+# EyeManage: the runner endpoints get_zip, cleanzip and save_custom_client are public
+# (GitHub runners have no other credentials). They only serve a build that is still
+# running, and uploads need the per-build token that travels inside the encrypted zip.
+_TERMINAL_STATUSES = ('success', 'failure', 'cancelled', 'timed_out', 'skipped', 'action_required')
+_RUN_MAX_AGE = timedelta(hours=12)
+
+
+def _hash_token(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _active_run(run):
+    """True while the build has not finished and is not older than _RUN_MAX_AGE."""
+    if run is None or run.status in _TERMINAL_STATUSES or run.created_at is None:
+        return False
+    return timezone.now() - run.created_at <= _RUN_MAX_AGE
 
 
 def _norm_hex_color(value):
@@ -344,6 +366,7 @@ def generate_custom_client(params, full_url):
         if selfhosted:
             url = 'https://api.github.com/repos/'+_settings.GHUSER+'/'+_settings.REPONAME+'/actions/workflows/sh-generator-windows.yml/dispatches'
 
+    upload_token = secrets.token_urlsafe(32)
     inputs_raw = {
         "server":server,
         "serverPort":serverPort,
@@ -375,7 +398,10 @@ def generate_custom_client(params, full_url):
         "update_public_key": update_public_key,
         "compname": compname,
         "androidappid":androidappid,
-        "filename":filename
+        "filename":filename,
+        # EyeManage: per-build upload token; the workflows already send it as
+        # "Authorization: Bearer ${{ env.token }}" to save_custom_client.
+        "token":upload_token
     }
 
     temp_json_path = f"data_{uuid.uuid4()}.json"
@@ -414,18 +440,24 @@ def generate_custom_client(params, full_url):
         'Authorization': 'Bearer '+_settings.GHBEARER,
         'X-GitHub-Api-Version': '2026-03-10'
     }
+    # EyeManage: store the run (with token hash and zip name) BEFORE dispatching, so
+    # get_zip can serve the zip as soon as the runner asks for it.
     new_github_run = GithubRun(
         uuid=myuuid,
-        status="Starting generator...please wait"
+        status="Starting generator...please wait",
+        token_hash=_hash_token(upload_token),
+        zip_file=zip_filename,
     )
+    new_github_run.save()
     try:
         response = requests.post(url, json=data, headers=headers)
         if response.status_code == 204 or response.status_code == 200:
             github_data = response.json()
             logger.info("%s", github_data)
-            new_github_run.github_run_id = github_data.get('workflow_run_id')
-            new_github_run.status = "in_progress"
-            new_github_run.save()
+            # update() instead of save(): the IntegerField pk is not read back after the
+            # first insert, so a second save() would insert a duplicate row.
+            GithubRun.objects.filter(uuid=myuuid).update(
+                github_run_id=github_data.get('workflow_run_id'), status="in_progress")
 
             return {
                 "success": True,
@@ -435,12 +467,15 @@ def generate_custom_client(params, full_url):
                 "log_url": github_data.get('html_url')
             }
         else:
+            # EyeManage: a build that never started must not keep its zip downloadable.
+            GithubRun.objects.filter(uuid=myuuid).update(status="failure")
             return {
                 "success": False,
                 "error": "GitHub rejected the start request",
                 "status_code": 500
             }
     except Exception as e:
+        GithubRun.objects.filter(uuid=myuuid).update(status="failure")
         return {
             "success": False,
             "error": f"Connection error: {str(e)}",
@@ -743,9 +778,20 @@ def save_png(file, uuid, domain, name):
     return domain, uuid, name
 
 def save_custom_client(request):
-    file = request.FILES['file']
+    if request.method != 'POST':
+        return HttpResponse(status=405)
     myuuid = request.POST.get('uuid')
-    if not _safe_parts(myuuid, file.name):
+    # EyeManage: only a running build may upload, and only with its own token.
+    if not myuuid or not _UUID_RE.match(myuuid):
+        return HttpResponseForbidden("Invalid uuid")
+    run = GithubRun.objects.filter(uuid=myuuid).first()
+    auth = request.headers.get('Authorization', '')
+    token = auth[len('Bearer '):] if auth.startswith('Bearer ') else ''
+    if (not _active_run(run) or not token or not run.token_hash
+            or not hmac.compare_digest(_hash_token(token), run.token_hash)):
+        return HttpResponseForbidden("Invalid or expired build token")
+    file = request.FILES.get('file')
+    if file is None or not _safe_parts(myuuid, file.name):
         return HttpResponseForbidden("Invalid filename")
     file_save_path = "exe/%s/%s" % (myuuid, file.name)
     Path("exe/%s" % myuuid).mkdir(parents=True, exist_ok=True)
@@ -756,34 +802,43 @@ def save_custom_client(request):
     return HttpResponse("File saved successfully!")
 
 def cleanup_secrets(request):
-    # Pass the UUID as a query param or in JSON body
-    data = json.loads(request.body)
-    my_uuid = data.get('uuid')
-    
-    if not my_uuid:
-        return HttpResponse("Missing UUID", status=400)
+    # EyeManage: validate the uuid and delete exactly the zip recorded for that build,
+    # instead of every file in temp_zips whose name contains the given string.
+    try:
+        data = json.loads(request.body)
+    except (ValueError, TypeError):
+        return HttpResponse("Invalid JSON", status=400)
+    my_uuid = data.get('uuid') if isinstance(data, dict) else None
+    if not my_uuid or not _UUID_RE.match(my_uuid):
+        return HttpResponse("Invalid UUID", status=400)
 
-    # 1. Find the files in your temp directory matching the UUID
-    temp_dir = os.path.join('temp_zips')
-    
-    # We look for any file starting with 'secrets_' and containing the uuid
-    for filename in os.listdir(temp_dir):
-        if my_uuid in filename and filename.endswith('.zip'):
-            file_path = os.path.join(temp_dir, filename)
-            try:
-                os.remove(file_path)
-                logger.info(f"Successfully deleted {file_path}")
-            except OSError as e:
-                logger.warning(f"Error deleting file: {e}")
+    run = GithubRun.objects.filter(uuid=my_uuid).first()
+    if run is None or not run.zip_file or not _NAME_RE.match(run.zip_file):
+        return HttpResponse("Nothing to clean", status=200)
+
+    file_path = os.path.join('temp_zips', run.zip_file)
+    try:
+        os.remove(file_path)
+        logger.info(f"Successfully deleted {file_path}")
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning(f"Error deleting file: {e}")
 
     return HttpResponse("Cleanup successful", status=200)
 
 def get_zip(request):
-    filename = request.GET['filename']
+    filename = request.GET.get('filename', '')
+    # EyeManage: only the zip of a build that is still running.
+    run = GithubRun.objects.filter(zip_file=filename).first() if filename else None
+    if not _active_run(run):
+        return HttpResponseForbidden("No running build for this file")
     base_dir = os.path.abspath('temp_zips')
     file_path = os.path.abspath(os.path.join(base_dir, filename))
     if not file_path.startswith(base_dir + os.sep):
         return HttpResponseForbidden("Invalid filename")
+    if not os.path.isfile(file_path):
+        return HttpResponse("Not found", status=404)
     with open(file_path, 'rb') as file:
         response = HttpResponse(file, headers={
             'Content-Type': 'application/vnd.microsoft.portable-executable',
