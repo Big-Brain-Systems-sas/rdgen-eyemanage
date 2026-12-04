@@ -142,7 +142,7 @@ jobs:
         if: ${{ env.update_public_key != '' }}
         shell: bash
         run: |
-          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allow_custom_update.py
+          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allow_custom_update.py
           python3 allow_custom_update.py \
             --rustdesk-root . \
             --update-url "${{ env.downloadLink}}/api/version/latest" \
@@ -287,18 +287,18 @@ jobs:
           retry_wait_seconds: 15
           shell: bash
           command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allowCustom.py
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allowCustom.py
             python allowCustom.py
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/forcePresetPassword.py
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/forcePresetPassword.py
             python forcePresetPassword.py
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/removeSetupServerTip.diff
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/removeSetupServerTip.diff
             git apply removeSetupServerTip.diff
             # sed -i '/intl:/a \ \ archive: ^3.6.1' ./flutter/pubspec.yaml
 
       - name: apply theme colors
         shell: bash
         run: |
-          wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/themeColors.py
+          wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/themeColors.py
           python themeColors.py
           
       - name: Install build runtime
@@ -505,14 +505,14 @@ jobs:
       - name: use X for offline display instead of orange circle
         if: env.xOffline == 'true'
         run: |
-          wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/xoffline.py
+          wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/xoffline.py
           python xoffline.py
 
       - name: hide-cm
         continue-on-error: true
         if: env.hidecm == 'true'
         run: |
-          wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/hidecm.diff
+          wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/hidecm.diff
           git apply hidecm.diff
 
       - name: removeNewVersionNotif
