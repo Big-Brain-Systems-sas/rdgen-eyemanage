@@ -1,0 +1,11 @@
+/* EyeManage Support downloadpagina (DT-66666-26) */
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: #f4f6f8; color: #1f2933; }
+main { max-width: 640px; margin: 3rem auto; padding: 2rem; background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+h1 { margin-top: 0; font-size: 1.6rem; }
+.knoppen { display: flex; gap: 1rem; flex-wrap: wrap; margin: 1.5rem 0; }
+a.knop { flex: 1 1 220px; display: block; text-align: center; padding: 1rem; border-radius: 8px; background: #0b5cad; color: #fff; text-decoration: none; font-weight: 600; font-size: 1.1rem; }
+a.knop:hover, a.knop:focus { background: #08467f; }
+a.knop small { display: block; font-weight: 400; font-size: .85rem; opacity: .9; }
+ol { padding-left: 1.2rem; line-height: 1.6; }
+.versie { color: #52606d; font-size: .9rem; }
+.klein { font-size: .85rem; color: #52606d; }

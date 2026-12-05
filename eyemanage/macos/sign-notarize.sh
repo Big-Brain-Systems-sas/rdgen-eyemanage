@@ -34,7 +34,7 @@
 #   MAC_ENTITLEMENTS        <dir van dit script>/Release.entitlements
 #   SUPPORT_RELEASE_REPO    Big-Brain-Systems-sas/rdgen-eyemanage (voor --release)
 #
-# Optioneel --release <tag> (bv. support-1.5.3-57, de draft-release die generator-windows.yml
+# Optioneel --release <tag> (bv. support-1.5.3-57-1, de draft-release die generator-windows.yml
 # aanmaakte): na het notariseren wordt de dmg als EyeManageSupport.dmg aan die draft toegevoegd,
 # SHA256SUMS bijgewerkt en de release gepubliceerd (gh release edit --draft=false). Vereist gh
 # met een token dat alleen contents:write op de fork heeft (README stap 11). Alleen de
@@ -81,7 +81,7 @@ plutil -lint "$MAC_ENTITLEMENTS" >/dev/null || fail "entitlements geen geldige p
 SUPPORT_RELEASE_REPO="${SUPPORT_RELEASE_REPO:-Big-Brain-Systems-sas/rdgen-eyemanage}"
 RELEASE_ASSET="EyeManageSupport.dmg"
 if [[ -n "$RELEASE_TAG" ]]; then
-    [[ "$RELEASE_TAG" =~ ^support-[A-Za-z0-9._-]+$ ]] || fail "--release verwacht een tag support-<versie>-<run>, kreeg '$RELEASE_TAG'"
+    [[ "$RELEASE_TAG" =~ ^support-[A-Za-z0-9._-]+-[0-9]+-[0-9]+$ ]] || fail "--release verwacht een tag support-<versie>-<run>-<poging>, kreeg '$RELEASE_TAG'"
     case "$(basename "$INPUT")" in
         *x86_64*) fail "--release neemt alleen de Apple-chip-dmg (aarch64) als $RELEASE_ASSET; Intel-dmg niet publiceren via dit pad" ;;
     esac
@@ -272,11 +272,17 @@ if [[ -n "$RELEASE_TAG" ]]; then
     cp "$DMG" "$rel/$RELEASE_ASSET"
     gh release download "$RELEASE_TAG" -R "$SUPPORT_RELEASE_REPO" -p SHA256SUMS -D "$rel" --clobber \
         || fail "SHA256SUMS niet te downloaden uit $RELEASE_TAG"
-    grep -v "  $RELEASE_ASSET\$" "$rel/SHA256SUMS" > "$rel/SHA256SUMS.new" || true
+    # Tekstformaat ("<hash>  <naam>") en binair formaat ("<hash> *<naam>", sha256sum onder MSYS)
+    # accepteren; we schrijven terug in tekstformaat. Elke andere regel = stoppen.
+    sed -E 's/^([0-9a-f]{64}) [ *]/\1  /' "$rel/SHA256SUMS" | tr -d '\r' > "$rel/SHA256SUMS.norm"
+    if grep -vqE '^[0-9a-f]{64}  EyeManageSupport(-install\.exe|\.msi|\.dmg)$' "$rel/SHA256SUMS.norm"; then
+        fail "SHA256SUMS in $RELEASE_TAG bevat een regel die geen '<sha256>  <naam>' is"
+    fi
+    grep -v "  $RELEASE_ASSET\$" "$rel/SHA256SUMS.norm" > "$rel/SHA256SUMS.new" || true
     for a in EyeManageSupport-install.exe EyeManageSupport.msi; do
-        grep -q "  $a\$" "$rel/SHA256SUMS.new" || fail "SHA256SUMS in $RELEASE_TAG mist $a"
+        [[ "$(grep -c "  $a\$" "$rel/SHA256SUMS.new")" == "1" ]] || fail "SHA256SUMS in $RELEASE_TAG heeft geen (unieke) regel voor $a"
     done
-    ( cd "$rel" && shasum -a 256 "$RELEASE_ASSET" >> SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS && grep "  $RELEASE_ASSET\$" SHA256SUMS | shasum -a 256 -c - )
+    ( cd "$rel" && rm -f SHA256SUMS.norm && shasum -a 256 "$RELEASE_ASSET" >> SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS && grep "  $RELEASE_ASSET\$" SHA256SUMS | shasum -a 256 -c - )
     gh release upload "$RELEASE_TAG" -R "$SUPPORT_RELEASE_REPO" --clobber "$rel/$RELEASE_ASSET" "$rel/SHA256SUMS" \
         || fail "upload naar $RELEASE_TAG mislukt"
     gh release edit "$RELEASE_TAG" -R "$SUPPORT_RELEASE_REPO" --draft=false --latest \

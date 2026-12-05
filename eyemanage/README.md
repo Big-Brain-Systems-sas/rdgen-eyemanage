@@ -16,7 +16,7 @@ instellingen en levert hem terug aan de webapp.
 | `macos/Release.entitlements` | entitlements uit RustDesk 1.5.3 |
 | `tools/gen-config-key.py` | maakt het ed25519-sleutelpaar waarmee rdgen `custom_.txt` ondertekent |
 | `web1/fetch-support-release.sh` + `.service` + `.timer` | haalt elke 15 min de laatste gepubliceerde release naar `help.eyemanage.work/downloads/` |
-| `web1/index.html` | statische downloadpagina (Windows/Mac, versie uit `versie.json`) |
+| `web1/index.html` + `index.css` + `index.js` | statische downloadpagina (Windows/Mac, versie uit `versie.json`), zonder inline script |
 
 Wat in de workflows is aangepast (t.o.v. upstream):
 - alle runtime-downloads van patches (`allowCustom.py`, `forcePresetPassword.py`, …) en de
@@ -30,9 +30,12 @@ Wat in de workflows is aangepast (t.o.v. upstream):
 - `.github/patches/allowCustom.py` laat de handtekeningcontrole van RustDesk op `custom_.txt`
   **staan** en vervangt alleen de ingebouwde sleutel door repo-variabele `CONFIG_PUBKEY`;
   ontbreekt of klopt die niet, dan faalt de build (alle generator-workflows);
-- `generator-windows.yml` maakt na het signeren een **draft release** `support-<versie>-<run>`
-  met `EyeManageSupport-install.exe`, `EyeManageSupport.msi` en `SHA256SUMS` (alleen als de
-  app-naam `EyeManageSupport` is en Azure-signing aan staat). De upload naar rdgen blijft.
+- `generator-windows.yml` zet na het signeren én na de upload naar rdgen de installers klaar als
+  artifact; de aparte job **`release-windows`** (alleen die job heeft `contents: write`) maakt
+  daar een **draft release** `support-<versie>-<run>-<poging>` van met
+  `EyeManageSupport-install.exe`, `EyeManageSupport.msi` en `SHA256SUMS` (tekstformaat,
+  gecontroleerd). Alleen als de app-naam `EyeManageSupport` is en Azure-signing aan staat.
+  De upload naar rdgen hangt niet van de release af.
 
 Hoe een build bij de klant komt:
 rdgen-formulier → Windows-build (Azure-gesigneerd) → draft release → macOS-build →
@@ -190,8 +193,12 @@ workflows, go ahead and enable them*. Controleer dat `Custom Windows Client Gene
    *Verify inner signatures* en *Verify installer signatures* alleen `Valid` tonen met
    `Big Brain Systems` als subject.
    Stap *allow custom.txt* meldt `config public key set at src/common.rs:<regel>`. Aan het eind
-   staat een **draft release** `support-<versie>-<run>` in de fork (tab Releases; de tag staat
-   ook als notice in de run). Die is nog niet zichtbaar voor web1.
+   maakt job *Draft release EyeManage Support* een **draft release**
+   `support-<versie>-<run>-<poging>` in de fork (tab Releases; de tag staat als notice in de
+   run). Die is nog niet zichtbaar voor web1. Een herhaalde run (*Re-run*) krijgt een nieuwe
+   tag (`-2`, `-3`, …): elke poging heeft eigen, nieuw gesigneerde installers en wordt nooit in
+   de draft van een eerdere, mogelijk half gevulde poging geschoven. Oude drafts zie je alleen
+   als beheerder; verwijder ze in de tab Releases.
 3. Download `EyeManageSupport-install.exe` en `.msi` van de resultaatpagina (voor de test).
 4. Zelfde formulier, platform *macOS*, *Name for EXE file* `EyeManageSupport`. Resultaat:
    `EyeManageSupport-x86_64.dmg` en `EyeManageSupport-aarch64.dmg` (nog niet notarized).
@@ -220,7 +227,7 @@ Per build (tag uit stap 10.2):
 ```bash
 scp EyeManageSupport-aarch64.dmg mac-studio:~/rdgen-in/
 ssh mac-studio 'cd ~/rdgen-eyemanage && git pull -q && \
-  bash eyemanage/macos/sign-notarize.sh ~/rdgen-in/EyeManageSupport-aarch64.dmg ~/rdgen-out --release support-<versie>-<run>'
+  bash eyemanage/macos/sign-notarize.sh ~/rdgen-in/EyeManageSupport-aarch64.dmg ~/rdgen-out --release support-<versie>-<run>-<poging>'
 ```
 
 Met `--release` controleert het script vóór het signeren dat gh er is en ingelogd is, dat de
@@ -235,7 +242,7 @@ dmg, notariseert (`notarytool --keychain-profile station-notary`), staplet en ei
 
 ### 12. Downloadpagina op web1 (help.eyemanage.work/downloads)
 
-Eenmalig op web1 (als root; de repo hoeft er niet te staan, alleen deze vier bestanden uit
+Eenmalig op web1 (als root; de repo hoeft er niet te staan, alleen de bestanden uit
 `eyemanage/web1/`):
 
 ```bash
@@ -243,17 +250,30 @@ useradd --system --no-create-home --shell /usr/sbin/nologin supportdl
 install -d -o supportdl -g supportdl -m 0755 /opt/www-html/help.eyemanage.work/downloads
 install -o root -g root -m 0755 fetch-support-release.sh /usr/local/bin/fetch-support-release.sh
 install -o root -g root -m 0644 fetch-support-release.service fetch-support-release.timer /etc/systemd/system/
-install -o root -g root -m 0644 index.html /opt/www-html/help.eyemanage.work/downloads/index.html
-systemctl daemon-reload && systemctl enable --now fetch-support-release.timer
+install -o root -g root -m 0644 index.html index.css index.js /opt/www-html/help.eyemanage.work/downloads/
+systemctl daemon-reload
+systemd-analyze security fetch-support-release.service   # verwacht: "OK" of beter (lage score)
 systemctl start fetch-support-release.service && journalctl -u fetch-support-release -n 20 --no-pager
+systemctl enable --now fetch-support-release.timer
 ```
+
+De service draait met o.a. `ProtectSystem=strict`, `SystemCallFilter=@system-service`,
+`SystemCallArchitectures=native`, `RestrictNamespaces=yes`, `ProtectKernelLogs/Clock/Hostname`.
+`systemd-analyze security` toont per optie wat aan staat; de eerste handmatige `systemctl start`
+bewijst dat curl, python3, sha256sum en flock er onder werken. Zie je in de journal
+`Operation not permitted` of `Bad system call`, dan blokkeert de filter iets: tijdelijk
+`SystemCallFilter=` in een override (`systemctl edit fetch-support-release`) leeg zetten en de
+melding doorgeven. (Lokaal getest onder `systemd-run` met dezelfde opties: script, echte curl
+naar api.github.com, python3, sha256sum en flock werken.)
 
 - Vereist op web1: `curl`, `python3`, `sha256sum`, `flock` (util-linux).
 - `supportdl` heeft alleen schrijfrecht op de downloadmap (eigenaar, plus `ReadWritePaths` en
   `ProtectSystem=strict` in de service). `index.html` is van root; het script raakt hem niet.
 - Zolang er geen gepubliceerde release is, meldt de log *geen gepubliceerde release met tag
-  support-\** en blijft de map leeg; dat is goed. Een release zonder dmg (of met een checksum
-  die niet klopt) wordt overgeslagen: de vorige versie blijft staan.
+  support-\** en blijft de map leeg; dat is goed. Een release zonder dmg, met een checksum die
+  niet klopt, een `SHA256SUMS`-regel in een ander formaat dan `<sha256>  <naam>` / `<sha256> *<naam>`,
+  of een download-URL buiten `https://github.com/<repo>/releases/download/<tag>/` wordt
+  overgeslagen: de vorige versie blijft staan. curl draait met `--proto '=https' --proto-redir '=https'`.
 - Archief: `downloads/archief/<tag>/` (laatste 5).
 
 **Caddy op web1:** onbekend of `help.eyemanage.work` al een `file_server` heeft; dat blok niet
@@ -262,23 +282,30 @@ blind overschrijven. Nodig binnen het bestaande siteblok van `help.eyemanage.wor
 ```caddy
 handle_path /downloads/* {
     root * /opt/www-html/help.eyemanage.work/downloads
+    header {
+        Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+    }
     @bin path *.exe *.msi *.dmg
     header @bin Content-Disposition attachment
     header @bin Cache-Control "no-cache"
     header /versie.json Cache-Control "no-store"
-    @hidden path /.* /archief/*/.*
-    respond @hidden 404
-    file_server
+    file_server {
+        # .fetch.lock en de tijdelijke mappen .incoming.* van het ophaalscript
+        hide .*
+    }
 }
 redir /downloads /downloads/ 308
 ```
 
 `handle_path` haalt `/downloads` van het pad af, zodat `root` naar de map zelf wijst. Staat
 `help.eyemanage.work` al met `root /opt/www-html/help.eyemanage.work` en een `file_server`,
-dan werkt `/downloads/` ook zonder dit blok, maar zet de `header`- en `@hidden`-regels er dan
-wel bij (verborgen `.incoming.*`/`.fetch.lock` niet serveren). `caddy validate` en
+dan werkt `/downloads/` ook zonder dit blok, maar zet de `header`-regels en `hide .*` er dan
+wel bij. `frame-ancestors` werkt alleen als header (niet in de meta-CSP van `index.html`). `caddy validate` en
 `systemctl reload caddy`. Controle: `curl -sI https://help.eyemanage.work/downloads/EyeManageSupport.msi`
-→ 200 met `Content-Disposition: attachment`.
+→ 200 met `Content-Disposition: attachment` en `X-Content-Type-Options: nosniff`;
+`curl -s -o /dev/null -w '%{http_code}\n' https://help.eyemanage.work/downloads/.fetch.lock` → 404.
 
 Na een geslaagde release de builds op appl1 opruimen (`data/exe/<uuid>/`).
 
@@ -311,9 +338,10 @@ client start dan zonder custom-instellingen, als standaard RustDesk, niet met an
 instellingen. Wie de private sleutel op appl1 heeft, kan wel een geldige config maken; zie
 *Config-sleutel bewaren* in stap 4.
 
-**Releases.** Job *build-for-windows-flutter* heeft `contents: write` (draft release maken).
-Dat token geldt alleen in die run; wat de job draait staat op master (branch protection
-hieronder). Het mac-token in stap 11 mag alleen releases/inhoud van deze fork schrijven. web1
+**Releases.** Alleen job *release-windows* heeft `contents: write`; die bouwt niets, krijgt
+geen secrets en geen Azure-toegang, en zet alleen de artifacts van de build-job in een draft.
+De build-job zelf heeft `contents: read` (plus `id-token: write` voor Azure). Wat de jobs
+draaien staat op master (branch protection hieronder). Het mac-token in stap 11 mag alleen releases/inhoud van deze fork schrijven. web1
 leest zonder token en neemt alleen een gepubliceerde (geen draft) release met alle vier
 bestanden en kloppende `SHA256SUMS`.
 

@@ -94,9 +94,11 @@ jobs:
     # deployments to the master branch (Settings -> Environments -> rustdesk-release).
     environment: rustdesk-release
     permissions:
-      # contents: write only for the draft release of EyeManage Support (step below)
-      contents: write
+      contents: read
       id-token: write
+    # EyeManage Support: tells job release-windows whether there are files to release.
+    outputs:
+      support_release: ${{ steps.support_stage.outputs.ready }}
     strategy:
       fail-fast: false
       matrix:
@@ -880,31 +882,6 @@ jobs:
           }
           if ($bad -gt 0) { Write-Error "$bad installers without a valid Authenticode signature"; exit 1 }
 
-      # EyeManage Support: put the signed installers in a DRAFT release of this fork.
-      # eyemanage/macos/sign-notarize.sh --release <tag> adds the notarized dmg and publishes it;
-      # web1 (eyemanage/web1/fetch-support-release.sh) only picks up published releases.
-      # Fixed asset names, independent of the rdgen file name; the upload to rdgen stays as is.
-      - name: Draft release for EyeManage Support
-        if: env.AZURE_SIGN == 'true' && env.appname == 'EyeManageSupport'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APP_VERSION_IN: ${{ inputs.app_version || inputs.version }}
-        run: |
-          set -euo pipefail
-          ver="$(printf '%s' "$APP_VERSION_IN" | tr -c 'A-Za-z0-9._-' '-')"
-          tag="support-${ver}-${{ github.run_number }}"
-          rel="$RUNNER_TEMP/support-release"
-          rm -rf "$rel" && mkdir -p "$rel"
-          cp ./SignOutput/rustdesk.exe "$rel/EyeManageSupport-install.exe"
-          cp ./SignOutput/rustdesk.msi "$rel/EyeManageSupport.msi"
-          ( cd "$rel" && sha256sum EyeManageSupport-install.exe EyeManageSupport.msi > SHA256SUMS && cat SHA256SUMS )
-          gh release create "$tag" --repo "${{ github.repository }}" --draft \
-            --target "${{ github.sha }}" --title "EyeManage Support $ver (build ${{ github.run_number }})" \
-            --notes "Windows: Authenticode (Azure Artifact Signing), run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. macOS-dmg volgt via sign-notarize.sh --release $tag." \
-            "$rel/EyeManageSupport-install.exe" "$rel/EyeManageSupport.msi" "$rel/SHA256SUMS"
-          echo "::notice::Draft release $tag created; finish with: sign-notarize.sh <dmg> <out> --release $tag"
-
       - name: zip exe and msi
         if: env.AZURE_SIGN != 'true'
         continue-on-error: true
@@ -971,6 +948,87 @@ jobs:
           command: |
             curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.exe" ${{ env.apiServer }}/api/save_custom_client
             curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.msi" ${{ env.apiServer }}/api/save_custom_client || true
+
+      # EyeManage Support: stage the signed installers for job release-windows. Runs AFTER the
+      # upload to rdgen, so that upload never depends on the release. Fixed asset names.
+      # SHA256SUMS in text format ("<hash>  <name>"): sha256sum under MSYS defaults to binary
+      # mode ("<hash> *<name>"), so force --text, normalise, and check every line.
+      - name: Stage EyeManage Support release files
+        id: support_stage
+        if: env.AZURE_SIGN == 'true' && env.appname == 'EyeManageSupport'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rel="$RUNNER_TEMP/support-release"
+          rm -rf "$rel" && mkdir -p "$rel"
+          cp "./SignOutput/${{ env.filename }}.exe" "$rel/EyeManageSupport-install.exe"
+          cp "./SignOutput/${{ env.filename }}.msi" "$rel/EyeManageSupport.msi"
+          cd "$rel"
+          sha256sum --text EyeManageSupport-install.exe EyeManageSupport.msi \
+            | sed -E 's/^([0-9a-f]{64}) [ *]/\1  /' > SHA256SUMS
+          cat SHA256SUMS
+          [ "$(wc -l < SHA256SUMS)" -eq 2 ] || { echo "::error::SHA256SUMS must have 2 lines"; exit 1; }
+          if grep -vqE '^[0-9a-f]{64}  EyeManageSupport(-install\.exe|\.msi)$' SHA256SUMS; then
+            echo "::error::SHA256SUMS has a line that is not '<sha256>  <name>'"; exit 1
+          fi
+          sha256sum -c --strict SHA256SUMS
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload EyeManage Support release files
+        if: steps.support_stage.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: eyemanage-support-release
+          path: ${{ runner.temp }}/support-release/
+          if-no-files-found: error
+          retention-days: 1
+
+  # EyeManage Support: DRAFT release with the signed Windows installers. Separate job so that
+  # only this job (no build, no secrets, no Azure) holds contents: write.
+  # eyemanage/macos/sign-notarize.sh --release <tag> adds the notarized dmg and publishes it;
+  # web1 (eyemanage/web1/fetch-support-release.sh) only picks up published releases.
+  # Tag support-<version>-<run_number>-<run_attempt>: unique per attempt, so a re-run never
+  # mixes its installers into the (possibly half-filled) draft of an earlier attempt.
+  release-windows:
+    name: Draft release EyeManage Support
+    needs: [build-for-windows-flutter]
+    if: needs.build-for-windows-flutter.outputs.support_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@v8
+        with:
+          name: eyemanage-support-release
+          path: support-release
+
+      - name: Check SHA256SUMS
+        working-directory: support-release
+        run: |
+          set -euo pipefail
+          ls -l
+          if grep -vqE '^[0-9a-f]{64}  EyeManageSupport(-install\.exe|\.msi)$' SHA256SUMS; then
+            echo "::error::SHA256SUMS has a line that is not '<sha256>  <name>'"; exit 1
+          fi
+          [ "$(wc -l < SHA256SUMS)" -eq 2 ] || { echo "::error::SHA256SUMS must have 2 lines"; exit 1; }
+          sha256sum -c --strict SHA256SUMS
+
+      - name: Create draft release
+        working-directory: support-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION_IN: ${{ inputs.app_version || inputs.version }}
+        run: |
+          set -euo pipefail
+          ver="$(printf '%s' "$APP_VERSION_IN" | tr -c 'A-Za-z0-9._-' '-')"
+          tag="support-${ver}-${{ github.run_number }}-${{ github.run_attempt }}"
+          gh release create "$tag" --repo "${{ github.repository }}" --draft \
+            --target "${{ github.sha }}" \
+            --title "EyeManage Support $ver (build ${{ github.run_number }}.${{ github.run_attempt }})" \
+            --notes "Windows: Authenticode (Azure Artifact Signing), run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}. macOS-dmg volgt via sign-notarize.sh --release $tag." \
+            EyeManageSupport-install.exe EyeManageSupport.msi SHA256SUMS
+          echo "::notice::Draft release $tag created; finish with: sign-notarize.sh <dmg> <out> --release $tag"
 
   cleanup:
     needs: [build-for-windows-flutter]

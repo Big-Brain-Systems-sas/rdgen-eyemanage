@@ -23,6 +23,9 @@ DEST="${SUPPORT_DOWNLOAD_DIR:-/opt/www-html/help.eyemanage.work/downloads}"
 KEEP="${SUPPORT_ARCHIVE_KEEP:-5}"
 ASSETS=(EyeManageSupport-install.exe EyeManageSupport.msi EyeManageSupport.dmg)
 
+# Alleen https, ook na redirects (GitHub stuurt downloads door naar objects.githubusercontent.com).
+CURL=(curl -fsSL --proto '=https' --proto-redir '=https')
+
 log() { echo "$*"; }
 fail() { echo "FOUT: $*" >&2; exit 1; }
 
@@ -38,7 +41,7 @@ flock -n 9 || { log "vorige run loopt nog; overslaan"; exit 0; }
 TMP="$(mktemp -d "$DEST/.incoming.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
-curl -fsSL --max-time 60 \
+"${CURL[@]}" --max-time 60 \
     -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
     "https://api.github.com/repos/$REPO/releases?per_page=30" -o "$TMP/releases.json" \
     || fail "GitHub-API niet bereikbaar of fout (repo $REPO)"
@@ -61,7 +64,10 @@ PY
 
 TAG="$(sed -n 1p "$TMP/selected.txt")"
 PUBLISHED="$(sed -n 2p "$TMP/selected.txt")"
-[[ "$TAG" =~ ^support-[A-Za-z0-9._-]+$ ]] || fail "onverwachte tag '$TAG'"
+# support-<versie>-<run_number>-<run_attempt> (generator-windows.yml, job release-windows)
+[[ "$TAG" =~ ^support-([A-Za-z0-9._-]+)-([0-9]+)-([0-9]+)$ ]] || fail "onverwachte tag '$TAG'"
+VERSION="${BASH_REMATCH[1]}"
+BUILD="${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
 
 CURRENT=""
 if [[ -f "$DEST/versie.json" ]]; then
@@ -73,15 +79,25 @@ if [[ "$TAG" == "$CURRENT" ]]; then
 fi
 
 url_of() { awk -v n="$1" '$1 == n { print $2 }' <(tail -n +3 "$TMP/selected.txt"); }
+URL_PREFIX="https://github.com/$REPO/releases/download/$TAG/"
 for f in "${ASSETS[@]}" SHA256SUMS; do
-    [[ -n "$(url_of "$f")" ]] || fail "release $TAG mist $f; niets gewijzigd (dmg nog niet toegevoegd?)"
+    u="$(url_of "$f")"
+    [[ -n "$u" ]] || fail "release $TAG mist $f; niets gewijzigd (dmg nog niet toegevoegd?)"
+    [[ "$u" == "$URL_PREFIX$f" ]] || fail "onverwachte download-URL voor $f: $u (verwacht $URL_PREFIX$f)"
 done
 
 log "nieuwe release $TAG (gepubliceerd $PUBLISHED); downloaden"
 for f in "${ASSETS[@]}" SHA256SUMS; do
-    curl -fsSL --max-time 900 --retry 3 -o "$TMP/$f" "$(url_of "$f")" || fail "download van $f mislukt"
+    "${CURL[@]}" --max-time 900 --retry 3 -o "$TMP/$f" "$(url_of "$f")" || fail "download van $f mislukt"
 done
 
+# SHA256SUMS: tekstformaat ("<hash>  <naam>") en binair formaat ("<hash> *<naam>", sha256sum
+# onder MSYS) accepteren en naar tekstformaat normaliseren; elke andere regel = stoppen.
+sed -E 's/^([0-9a-f]{64}) [ *]/\1  /' "$TMP/SHA256SUMS" | tr -d '\r' > "$TMP/SHA256SUMS.norm"
+mv -f "$TMP/SHA256SUMS.norm" "$TMP/SHA256SUMS"
+if grep -vqE '^[0-9a-f]{64}  EyeManageSupport(-install\.exe|\.msi|\.dmg)$' "$TMP/SHA256SUMS"; then
+    fail "SHA256SUMS in $TAG bevat een regel die geen '<sha256>  <naam>' is; niets gewijzigd"
+fi
 # Elke asset moet precies één regel in SHA256SUMS hebben, en die moet kloppen.
 for f in "${ASSETS[@]}"; do
     [[ "$(grep -c "  $f\$" "$TMP/SHA256SUMS")" == "1" ]] || fail "SHA256SUMS in $TAG heeft geen (unieke) regel voor $f"
@@ -89,9 +105,6 @@ done
 ( cd "$TMP" && grep -E "  (EyeManageSupport-install\.exe|EyeManageSupport\.msi|EyeManageSupport\.dmg)\$" SHA256SUMS \
     | sha256sum -c --strict --quiet - ) || fail "checksum klopt niet voor $TAG; niets gewijzigd"
 
-VERSION="${TAG#support-}"
-BUILD="${VERSION##*-}"
-VERSION="${VERSION%-*}"
 python3 -I - "$TMP/versie.json" "$TAG" "$VERSION" "$BUILD" "$PUBLISHED" <<'PY'
 import json, sys, datetime
 path, tag, version, build, published = sys.argv[1:6]
