@@ -11,7 +11,29 @@ from django.test import RequestFactory, SimpleTestCase, TestCase, override_setti
 from .api_views import validate_generate_params
 from .advanced_keys import ADVANCED_KEYS
 from .forms import GenerateForm
-from .views import get_full_url, _norm_hex_color
+from nacl.exceptions import BadSignatureError
+from nacl.signing import SigningKey
+
+from .views import get_full_url, _norm_hex_color, _sign_custom_config
+
+
+def _use_fresh_config_key(test):
+    """EyeManage: per-test ed25519 key in a temp file, wired via settings.
+    Call after chdir to the temp dir. Returns the SigningKey."""
+    key = SigningKey.generate()
+    path = os.path.abspath('config-signing.key')
+    with open(path, 'w') as f:
+        f.write(base64.b64encode(bytes(key)).decode())
+    override = override_settings(CONFIG_SIGNING_KEY_FILE=path)
+    override.enable()
+    test.addCleanup(override.disable)
+    return key
+
+
+def _open_custom(encoded, verify_key):
+    """Same semantics as RustDesk read_custom_client(): base64 standard decode,
+    then combined-mode verify (signature || message)."""
+    return json.loads(verify_key.verify(base64.b64decode(encoded)))
 
 
 class ThemeColorValidationTests(SimpleTestCase):
@@ -121,6 +143,7 @@ class GeneratorViewTests(TestCase):
         os.chdir(tmp.name)
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, cwd)
+        self.key = _use_fresh_config_key(self)
 
     def test_workflow_downloads_zip_from_genurl(self):
         github = mock.Mock(status_code=200)
@@ -149,7 +172,7 @@ class GeneratorViewTests(TestCase):
         with pyzipper.AESZipFile(zip_path) as zf:
             zf.setpassword(settings.ZIP_PASSWORD.encode())
             secrets = json.loads(zf.read('secrets.json'))
-        custom = json.loads(base64.b64decode(secrets['custom']))
+        custom = _open_custom(secrets['custom'], self.key.verify_key)
         self.assertEqual(custom['override-settings']['hide-powered-by-me'], 'Y')
         self.assertEqual(
             custom['default-settings']['verification-method'],
@@ -183,6 +206,7 @@ class RunnerEndpointTests(TestCase):
         os.chdir(tmp.name)
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, cwd)
+        self.key = _use_fresh_config_key(self)
         github = mock.Mock(status_code=200)
         github.json.return_value = {'workflow_run_id': 42, 'html_url': ''}
         with mock.patch('rdgenerator.views.requests.post', return_value=github) as post:
@@ -245,3 +269,61 @@ class RunnerEndpointTests(TestCase):
         self.assertEqual(ok.status_code, 200)
         self.assertFalse(os.path.isfile(os.path.join('temp_zips', self.zip_file)))
         self.assertTrue(os.path.isfile(other))
+
+
+class ConfigSigningTests(SimpleTestCase):
+    """EyeManage: custom_.txt is signed so the client (with CONFIG_PUBKEY) only
+    accepts a config produced by our rdgen."""
+
+    def test_signed_config_verifies_and_tampering_fails(self):
+        key = SigningKey.generate()
+        config = json.dumps({'conn-type': 'incoming', 'app-name': 'EyeManageSupport'}).encode('ascii')
+        encoded = _sign_custom_config(config, key)
+        self.assertEqual(_open_custom(encoded, key.verify_key)['conn-type'], 'incoming')
+
+        signed = bytearray(base64.b64decode(encoded))
+        self.assertEqual(len(signed), 64 + len(config))      # combined mode: sig || msg
+        signed[-5] ^= 0x01                                   # change one byte of the JSON
+        with self.assertRaises(BadSignatureError):
+            key.verify_key.verify(bytes(signed))
+
+    def test_other_key_is_rejected(self):
+        encoded = _sign_custom_config(b'{"conn-type": "outgoing"}', SigningKey.generate())
+        with self.assertRaises(BadSignatureError):
+            _open_custom(encoded, SigningKey.generate().verify_key)
+
+
+@override_settings(GENURL='https://rdgen.example.com', PROTOCOL='https')
+class MissingConfigKeyTests(TestCase):
+    def setUp(self):
+        cwd = os.getcwd()
+        tmp = tempfile.TemporaryDirectory()
+        os.chdir(tmp.name)
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, cwd)
+
+    def _generate(self):
+        with mock.patch('rdgenerator.views.requests.post') as post:
+            response = self.client.post('/generator', {
+                'platform': 'windows', 'version': '1.5.3', 'exename': 'client',
+                'direction': 'incoming', 'installation': 'installationY',
+                'settings': 'settingsY', 'theme': 'system', 'themeDorO': 'default',
+                'passApproveMode': 'password', 'permissionsType': 'custom',
+            }, HTTP_HOST='127.0.0.1')
+        return response, post
+
+    @override_settings(CONFIG_SIGNING_KEY_FILE='')
+    def test_no_key_refuses_build(self):
+        response, post = self._generate()
+        self.assertEqual(response.status_code, 500)
+        self.assertIn('Config signing key', response.json()['error'])
+        post.assert_not_called()
+        self.assertFalse(os.path.isdir('temp_zips'))
+
+    def test_bad_key_file_refuses_build(self):
+        with open('bad.key', 'w') as f:
+            f.write('not-a-key')
+        with override_settings(CONFIG_SIGNING_KEY_FILE=os.path.abspath('bad.key')):
+            response, post = self._generate()
+        self.assertEqual(response.status_code, 500)
+        post.assert_not_called()

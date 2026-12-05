@@ -10,6 +10,9 @@
 #   net.ipv4.ip_nonlocal_bind=1 (/etc/sysctl.d/99-rdpanel-nonlocal.conf), dus de bind slaagt.
 # - De container draait als "user" (uid 1000): maak ./data/{exe,png,temp_zips} vooraf aan met
 #   eigenaar 1000:1000 (zie eyemanage/README.md).
+# - De private config-sleutel (ondertekent custom_.txt) komt uit ./secrets/config-signing.key,
+#   read-only gemount als compose-secret. Eigenaar 1000:1000, mode 0400 (README stap 4).
+#   Ontbreekt hij, dan weigert rdgen elke build.
 # - db.sqlite3 (status van lopende builds) zit in het image en is na een herstart leeg; de
 #   gegenereerde bestanden in ./data/exe blijven staan.
 
@@ -22,6 +25,10 @@ services:
     restart: unless-stopped
     env_file:
       - rdgen.env
+    environment:
+      RDGEN_CONFIG_SIGNING_KEY_FILE: /run/secrets/rdgen_config_signing_key
+    secrets:
+      - rdgen_config_signing_key
     ports:
       - "100.64.0.6:21130:8000"
     volumes:
@@ -33,3 +40,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+secrets:
+  rdgen_config_signing_key:
+    file: ./secrets/config-signing.key

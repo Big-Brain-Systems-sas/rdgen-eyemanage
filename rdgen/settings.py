@@ -29,6 +29,8 @@ ZIP_PASSWORD = os.environ.get("ZIP_PASSWORD",'insecure')
 PROTOCOL = os.environ.get("PROTOCOL", 'https')
 REPONAME = os.environ.get("REPONAME", 'rdgen')
 SH_SECRET = os.environ.get('SH_SECRET', 'secret')
+# EyeManage: file with the base64 ed25519 seed that signs custom_.txt (read-only secret).
+CONFIG_SIGNING_KEY_FILE = os.environ.get('RDGEN_CONFIG_SIGNING_KEY_FILE', '')
 # "json": one JSON object per log line; anything else: the message alone, as before
 LOG_FORMAT = os.environ.get("LOG_FORMAT", "text")
 

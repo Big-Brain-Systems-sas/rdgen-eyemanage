@@ -16,6 +16,7 @@ import hashlib
 import hmac
 from datetime import timedelta
 from django.utils import timezone
+from nacl.signing import SigningKey
 from django.conf import settings as _settings
 from django.db.models import Q
 from .forms import GenerateForm, HEX_COLOR_RE
@@ -57,6 +58,34 @@ def _active_run(run):
     return timezone.now() - run.created_at <= _RUN_MAX_AGE
 
 
+class ConfigSigningKeyError(Exception):
+    pass
+
+
+def _load_config_signing_key():
+    """EyeManage: ed25519 key that signs custom_.txt. The file (path in env
+    RDGEN_CONFIG_SIGNING_KEY_FILE) holds the base64 32-byte seed written by
+    eyemanage/tools/gen-config-key.py. No key = no build."""
+    path = _settings.CONFIG_SIGNING_KEY_FILE
+    if not path:
+        raise ConfigSigningKeyError("RDGEN_CONFIG_SIGNING_KEY_FILE is not set")
+    try:
+        with open(path, 'r', encoding='ascii') as f:
+            seed = base64.b64decode(f.read().strip(), validate=True)
+    except (OSError, ValueError) as e:
+        raise ConfigSigningKeyError(f"config signing key file unreadable: {e.__class__.__name__}")
+    if len(seed) != 32:
+        raise ConfigSigningKeyError("config signing key must be base64 of a 32-byte ed25519 seed")
+    return SigningKey(seed)
+
+
+def _sign_custom_config(config_bytes, signing_key):
+    """Combined-mode signature (64-byte signature || message), base64 standard
+    with padding: what RustDesk read_custom_client() expects (decode64 = base64
+    STANDARD, then sodiumoxide sign::verify, src/common.rs:2607-2617 in 1.5.3)."""
+    return base64.b64encode(bytes(signing_key.sign(config_bytes))).decode("ascii")
+
+
 def _norm_hex_color(value):
     """Return canonical #RRGGBB, or '' for blank/invalid (stock color).
 
@@ -93,6 +122,17 @@ def generate_custom_client(params, full_url):
         dict with 'success' key. On success: also includes 'uuid', 'filename', 'platform', 'log_url'.
         On failure: includes 'error' and optionally 'status_code'.
     """
+    # EyeManage: refuse before anything is written or dispatched when the config
+    # signing key is missing; the client would reject an unsigned config.
+    try:
+        config_signing_key = _load_config_signing_key()
+    except ConfigSigningKeyError as e:
+        logger.error("Build refused: %s", e)
+        return {
+            "success": False,
+            "error": f"Config signing key missing or invalid ({e}). See eyemanage/README.md.",
+            "status_code": 500
+        }
     user_secret = params.get('sh_secret_field', '')
     selfhosted = (_settings.SH_SECRET == user_secret)
     platform = params.get('platform', 'windows')
@@ -345,8 +385,8 @@ def generate_custom_client(params, full_url):
     decodedCustomJson = json.dumps(decodedCustom)
 
     string_bytes = decodedCustomJson.encode("ascii")
-    base64_bytes = base64.b64encode(string_bytes)
-    encodedCustom = base64_bytes.decode("ascii")
+    # EyeManage: sign instead of plain base64, verified by the client with CONFIG_PUBKEY.
+    encodedCustom = _sign_custom_config(string_bytes, config_signing_key)
 
     ####from here run the github action, we need user, repo, access token.
     if platform == 'windows':

@@ -21,6 +21,8 @@ on:
 
 
 env:
+  # EyeManage: ed25519 public key for the signed custom config (see .github/patches/allowCustom.py).
+  CONFIG_PUBKEY: "${{ vars.CONFIG_PUBKEY }}"
   SCITER_RUST_VERSION: "1.75" # https://github.com/rustdesk/rustdesk/discussions/7503, also 1.78 has ABI change which causes our sciter version not working, https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
   RUST_VERSION: "1.75" # sciter failed on m1 with 1.78 because of https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
   CARGO_NDK_VERSION: "3.1.2"
@@ -359,6 +361,7 @@ jobs:
           command: |
             Invoke-WebRequest -Uri https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allowCustom.py -OutFile allowCustom.py
             python allowCustom.py
+            if ($LASTEXITCODE -ne 0) { exit 1 }
             Invoke-WebRequest -Uri https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/forcePresetPassword.py -OutFile forcePresetPassword.py
             python forcePresetPassword.py
             # Remove Setup Server Tip

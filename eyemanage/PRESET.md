@@ -11,14 +11,23 @@ Regels in rdgen zelf: `rdgenerator/views.py` in deze repo.
 
 ## Hoe rdgen de instellingen doorgeeft
 
-- rdgen bouwt een JSON-object, base64-codeert het en de workflow schrijft het als
+- rdgen bouwt een JSON-object, **ondertekent het met onze eigen ed25519-sleutel** (op appl1,
+  `rdgenerator/views.py` `_sign_custom_config`), base64-codeert het en de workflow schrijft het als
   `custom_.txt` naast de exe (Windows, step *Create custom.txt file*) of in
   `Contents/Resources/custom_.txt` (macOS, step *Embed custom config into the .app bundle*).
 - De client leest dat bij het opstarten in `load_custom_client()` / `read_custom_client()`
-  (`src/common.rs:2509-2521`, `:2607`). RustDesk eist daar een handtekening van RustDesk zelf
-  (`src/common.rs:2612`); de patch `.github/patches/allowCustom.py` haalt die controle weg en
-  hernoemt het bestand naar `custom_.txt`. rdgen ondertekent dus niets met een eigen sleutel:
-  het patcht de bron.
+  (`src/common.rs:2509-2521`, `:2607`). Daar: `decode64` (base64 STANDARD met padding,
+  `:2153-2156`, crate base64 0.22), dan `sign::verify(&data, &pk)` van sodiumoxide 0.2 in
+  combined mode (64-byte handtekening ‖ bericht, `:2617`) tegen de ingebouwde sleutel `KEY`
+  (`:2612`). Onze patch `.github/patches/allowCustom.py` laat die controle staan en vervangt
+  alleen `KEY` door repo-variabele `CONFIG_PUBKEY`; ontbreekt of klopt die niet, dan faalt de
+  build. rdgen tekent met PyNaCl `SigningKey.sign()` (ook combined mode) en codeert met
+  `base64.b64encode` (STANDARD): dat is precies wat de client verwacht, geen omgekeerde of
+  URL-safe base64. Een custom_.txt die niet met onze private sleutel is ondertekend, negeert de
+  client volledig (`log::error!("Failed to dec custom client config")` en `return`).
+- De bestandsnaam blijft `custom_.txt` (de patch hernoemt `custom.txt` in de bron, zoals
+  upstream): de build-steps en `macos/sign-notarize.sh` gebruiken die naam. Met de handtekening
+  is de naam geen beveiligingsgrens meer.
 - Indeling van het JSON-object (`src/common.rs:2607-2677`):
   - `app-name` → `APP_NAME` (`:2628`);
   - `default-settings` → standaardwaarde, klant/oude installatie mag overschrijven (`:2650`);
@@ -82,7 +91,8 @@ Waar ziet de klant de naam, en kan daar "EyeManage Support" met spatie staan? On
 Alleen de weergavenaam van de dienst (`DisplayName= "{app_name} Service"`) is gequote, maar
 die zie je alleen in `services.msc`. Conclusie: zonder bronpatch is er geen aparte weergavenaam;
 "EyeManage Support" met spatie kan alleen met een extra patch op titel, tray, snelkoppelingen,
-ARP en msi-`Product` die de dienstnaam ongemoeid laat. Niet gebouwd (open punt voor Richard).
+ARP en msi-`Product` die de dienstnaam ongemoeid laat. **Besluit Richard (05-12-2026):
+`EyeManageSupport` zonder spatie**; geen aparte weergavenaam.
 
 ## 2. Tekstvak "Override settings"
 
@@ -140,13 +150,14 @@ Er is geen custom.txt-sleutel "installeer als dienst"; het is een eigenschap van
 
 ## 4. Controle na de build
 
-Het gegenereerde JSON staat base64 in `custom_.txt`. Controle (zonder iets te wijzigen):
+`custom_.txt` = base64 van 64 bytes handtekening gevolgd door het JSON. Controle (zonder iets
+te wijzigen; de eerste 64 bytes overslaan):
 
 ```bash
 # Windows: custom_.txt staat in de uitgepakte map van de exe en in de MSI-installatiemap
-base64 -d custom_.txt | python3 -m json.tool
+base64 -d custom_.txt | tail -c +65 | python3 -m json.tool
 # macOS
-base64 -d "EyeManageSupport.app/Contents/Resources/custom_.txt" | python3 -m json.tool
+base64 -D -i "EyeManageSupport.app/Contents/Resources/custom_.txt" | tail -c +65 | python3 -m json.tool
 ```
 
 Verwacht (key ingekort):

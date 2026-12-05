@@ -14,8 +14,8 @@
 #
 # Stappen:
 #   1. .app uit de dmg kopiëren; controleren dat Contents/Resources/custom_.txt erin zit en
-#      leesbare instellingen bevat (rdgen schrijft custom_.txt, niet custom.txt: de patch
-#      allowCustom.py hernoemt het bestand in de RustDesk-bron).
+#      een ondertekende config met de preset bevat (rdgen schrijft custom_.txt: de patch
+#      allowCustom.py hernoemt het bestand in de RustDesk-bron en zet onze publieke sleutel).
 #   2. oude handtekeningen verwijderen (binnen → buiten), extended attributes weg.
 #   3. keychain ontgrendelen IN DEZE SESSIE (anders errSecInternalComponent over SSH).
 #   4. signeren van binnen naar buiten, hardened runtime + secure timestamp; entitlements
@@ -110,8 +110,12 @@ if [[ "${#MOUNTS[@]}" -gt 0 ]]; then hdiutil detach "${MOUNTS[0]}" -quiet -force
 CUSTOM="$APP/Contents/Resources/custom_.txt"
 [[ -f "$CUSTOM" ]] || CUSTOM="$APP/Contents/Resources/custom.txt"
 [[ -s "$CUSTOM" ]] || fail "Contents/Resources/custom_.txt ontbreekt of is leeg: dit is geen rdgen-client met instellingen"
-CUSTOM_JSON="$(base64 -D -i "$CUSTOM" 2>/dev/null || true)"
-[[ "$CUSTOM_JSON" == \{* ]] || fail "$(basename "$CUSTOM") is geen base64-JSON (handtekeningversie van RustDesk? dan ontbreekt de allowCustom-patch)"
+# custom_.txt = base64(handtekening(64 bytes) || JSON), ondertekend door rdgen met onze config-sleutel.
+# De handtekening controleert de client zelf (CONFIG_PUBKEY); hier alleen of de vorm en inhoud kloppen.
+base64 -D -i "$CUSTOM" -o "$WORK/custom.bin" 2>/dev/null || fail "$(basename "$CUSTOM") is geen base64"
+[[ "$(wc -c < "$WORK/custom.bin" | tr -d ' ')" -gt 64 ]] || fail "$(basename "$CUSTOM") is te kort voor een ondertekende config"
+CUSTOM_JSON="$(tail -c +65 "$WORK/custom.bin")"
+[[ "$CUSTOM_JSON" == \{* ]] || fail "$(basename "$CUSTOM") bevat na de 64-byte handtekening geen JSON (niet door onze rdgen ondertekend?)"
 for k in '"conn-type": "incoming"' '"custom-rendezvous-server"' '"verification-method": "use-temporary-password"'; do
     grep -qF "$k" <<<"$CUSTOM_JSON" || fail "$(basename "$CUSTOM") mist $k — build niet volgens eyemanage/PRESET.md"
 done
