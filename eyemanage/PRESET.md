@@ -37,6 +37,13 @@ Regels in rdgen zelf: `rdgenerator/views.py` in deze repo.
   Flutter `initialize()` op desktop (`src/flutter_ffi.rs:51`). De zelfuitpakker
   (`libs/portable`) pakt alleen uit en start daarna de client, die zelf controleert. Aan de
   instellingen die bij een geldige config worden toegepast verandert niets.
+- **Geen config uit de exe-naam** (besluit Richard, `.github/patches/noExeNameConfig.py`, na
+  `failClosed.py`): RustDesk leest op Windows normaal server/key/api ook uit de bestandsnaam of
+  `RUSTDESK_APPNAME`, en dat won van de override. In onze build geven
+  `get_custom_server_from_string` (`src/custom_server.rs:44`), `get_license_from_exe_name`
+  (`src/platform/windows.rs:2174`) en `windows::get_license` (`:4217`) altijd niets terug.
+  `custom-rendezvous-server`, `key`, `relay-server` en `api-server` komen dus alleen uit
+  `custom_.txt` (§2). App-naam en installatie via `…install.exe` werken als voorheen.
 - `custom_.txt` gaat mee naar de installatiemap: exe-installatie kopieert de hele uitgepakte map
   (`XCOPY … /E`, `src/platform/windows.rs:1509-1519`, aangeroepen in `install_me` `:1812`); de
   MSI neemt elk bestand uit `rustdesk/` op als component in dezelfde map als de exe

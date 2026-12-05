@@ -33,6 +33,9 @@ Wat in de workflows is aangepast (t.o.v. upstream):
 - `.github/patches/failClosed.py` (Windows en macOS, direct na `allowCustom.py`): zonder
   geldige, door ons ondertekende `custom_.txt` start de client **niet** (fail-closed, PRESET
   *Hoe rdgen de instellingen doorgeeft*);
+- `.github/patches/noExeNameConfig.py` (Windows en macOS, direct na `failClosed.py`): server en
+  sleutel komen **alleen** uit `custom_.txt`, nooit uit de exe-naam, `RUSTDESK_APPNAME`, een
+  configstring of oude registerwaarden (zie *Risico's open paden*);
 - `generator-windows.yml` zet na het signeren én na de upload naar rdgen de installers klaar als
   artifact; de aparte job **`release-windows`** (alleen die job heeft `contents: write`) maakt
   daar een **draft release** `support-<versie>-<run>-<poging>` van met
@@ -353,18 +356,32 @@ Wat fail-closed in de praktijk betekent:
 - Verwijderen via de MSI (Programma's en onderdelen) werkt altijd; verwijderen via
   `EyeManageSupport.exe --uninstall` niet als `custom_.txt` weg of ongeldig is. Gebruik voor
   uitrol en verwijderen dus bij voorkeur de MSI.
-- **Niet afgedekt door fail-closed: server via de exe-naam (Windows, bestaand RustDesk-gedrag;
-  besluit bij Richard).** Server, sleutel en api-server zijn ook in te stellen via de **naam van
-  de exe**, en die wint van de override uit `custom_.txt` (`src/common.rs:797`, `:1255`,
-  `:1289`, `:2160`; `src/platform/windows.rs:2174-2181`). Daarvoor is **geen beheerdersrecht
-  nodig**: een hernoemde installer of portable start volstaat, bv.
-  `EyeManageSupport-host=evil.example,key=K.exe`, of omgevingsvariabele `RUSTDESK_APPNAME`
-  met zo'n naam (`windows.rs:2177`, `src/common.rs:54`). Er is ook een variant zonder `host=`:
-  een configstring na `--` in de naam (`src/custom_server.rs:85-100`). Gevolg: ID-registratie
-  en sleutel gaan naar de server van de aanvaller, terwijl de relay de onze blijft (`relay=` uit
-  de naam wordt nergens gebruikt). Het risico is dus **een door Big Brain Systems gesigneerde
-  EyeManage-client die met de server van een aanvaller praat**, bv. via een doorgestuurde,
-  hernoemde installer. Dichtzetten verandert het verbindingsgedrag en is daarom niet gebouwd.
+- **Server via de exe-naam: dicht (besluit Richard, `noExeNameConfig.py`).** Upstream leest
+  RustDesk op Windows host, key, api en relay uit de **naam van de exe** (bv.
+  `EyeManageSupport-host=evil.example,key=K.exe`), uit omgevingsvariabele `RUSTDESK_APPNAME`
+  (die de zelfuitpakker op zijn eigen bestandsnaam zet), of uit een configstring na `--` in de
+  naam, die zelfs **ongesigneerd** wordt geaccepteerd (`src/custom_server.rs:24-42`, `:85-100`).
+  Die waarde won van de override uit `custom_.txt`, zonder beheerdersrecht: een hernoemde
+  installer volstond voor een door Big Brain Systems gesigneerde client die met de server van
+  een aanvaller praat. De patch zet de bron dicht:
+  - `get_custom_server_from_string()` (`src/custom_server.rs:44`) geeft in de build altijd een
+    fout. Daarmee vallen ook `--config <string>` (`src/core_main.rs:489-506`) en het hulpprogramma
+    `naming` weg. De upstream-unittests (cfg(test)) parsen nog wel;
+  - `get_license_from_exe_name()` (`src/platform/windows.rs:2174`) geeft altijd een fout en
+    leest exe-naam en `RUSTDESK_APPNAME` niet meer. Alle aanroepers krijgen dus niets:
+    `get_rendezvous_server`, `get_custom_rendezvous_server`, `get_api_server_`, `get_key`
+    (`src/common.rs:797`, `:1255`, `:1289`, `:2160`), `bootstrap()` (de enige plek die
+    `EXE_RENDEZVOUS_SERVER` zet, `windows.rs:2212-2213`; die blijft leeg en hbb_common valt
+    terug op de config) en het Over-scherm (`src/ui_interface.rs:151`);
+  - `windows::get_license()` (`windows.rs:4217`, gebruikt door `install_me` `:1737` om
+    server/key in de config te schrijven) geeft `None`, ook geen terugval op oude
+    registerwaarden `Key`/`Host`/`Api`.
+
+  Ongewijzigd: de app-naam (uit `custom_.txt`), de installatie bij een bestandsnaam op
+  `install.exe` (`common::is_setup`, `src/common.rs:1249`, leest alleen het achtervoegsel) en de
+  zelfuitpakker. Voor onze eigen bestandsnamen gaf de parser upstream al een fout, dus voor een
+  normale installatie verandert er niets. macOS en Linux hebben geen eigen variant van deze
+  route; de gedeelde parser is ook daar dicht.
 - **Ingebouwd updatepad levert een client die niet start.** Het updatepad van RustDesk zet
   `custom.txt` klaar (zonder underscore: `src/platform/windows.rs:2117` en `:3929`), terwijl
   onze client `custom_.txt` leest. Een auto-update via dat pad levert daardoor een client op
@@ -412,5 +429,12 @@ Overige maatregelen:
   - Controleren dat de exe-installatie (`install_me`/`copy_raw_cmd` in
     `src/platform/windows.rs`) nog de hele map kopieert en dat `res/msi/preprocess.py` nog
     alle bestanden uit de distributiemap opneemt; anders start de geïnstalleerde client niet.
+  - `noExeNameConfig.py` faalt hard als `get_custom_server_from_string`,
+    `get_license_from_exe_name` of `windows::get_license` is veranderd. Daarnaast zoeken naar
+    nieuwe lezers van naam-/omgevingsconfig: `grep -rn "get_custom_server\|get_license\|EXE_RENDEZVOUS_SERVER\|RUSTDESK_APPNAME\|PORTABLE_APPNAME" src libs`
+    (en `EXE_RENDEZVOUS_SERVER` in hbb_common). Elke nieuwe plek die server of key uit iets
+    anders dan de config haalt, moet mee in de patch.
+  - Testbuild: hernoem de installer naar `EyeManageSupport-host=example.invalid,key=x-install.exe`
+    en start hem: de client moet gewoon `rustdesk.eyemanage.work` gebruiken.
   - Testbuild: zonder `custom_.txt` moet de client weigeren (venster + exitcode 78), met de
     echte `custom_.txt` normaal starten, ook na installatie (dienst draait).
