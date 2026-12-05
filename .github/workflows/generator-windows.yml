@@ -365,6 +365,14 @@ jobs:
             Invoke-WebRequest -Uri https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allowCustom.py -OutFile allowCustom.py
             python allowCustom.py
             if ($LASTEXITCODE -ne 0) { exit 1 }
+            # EyeManage: fail-closed, no start without a valid signed custom_.txt
+            Invoke-WebRequest -Uri https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/failClosed.py -OutFile failClosed.py
+            python failClosed.py
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            # EyeManage: no server/key from the exe name or RUSTDESK_APPNAME
+            Invoke-WebRequest -Uri https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/noExeNameConfig.py -OutFile noExeNameConfig.py
+            python noExeNameConfig.py
+            if ($LASTEXITCODE -ne 0) { exit 1 }
             Invoke-WebRequest -Uri https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/forcePresetPassword.py -OutFile forcePresetPassword.py
             python forcePresetPassword.py
             # Remove Setup Server Tip

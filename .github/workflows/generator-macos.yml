@@ -291,6 +291,12 @@ jobs:
           command: |
             wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allowCustom.py
             python allowCustom.py || exit 1
+            # EyeManage: fail-closed, no start without a valid signed custom_.txt
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/failClosed.py || exit 1
+            python failClosed.py || exit 1
+            # EyeManage: no server/key from a file name or config string
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/noExeNameConfig.py || exit 1
+            python noExeNameConfig.py || exit 1
             wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/forcePresetPassword.py
             python forcePresetPassword.py
             wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/removeSetupServerTip.diff
