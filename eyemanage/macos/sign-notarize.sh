@@ -32,13 +32,29 @@
 #   MAC_NOTARY_PROFILE      station-notary
 #   MAC_NOTARY_TIMEOUT      2h
 #   MAC_ENTITLEMENTS        <dir van dit script>/Release.entitlements
+#   SUPPORT_RELEASE_REPO    Big-Brain-Systems-sas/rdgen-eyemanage (voor --release)
+#
+# Optioneel --release <tag> (bv. support-1.5.3-57, de draft-release die generator-windows.yml
+# aanmaakte): na het notariseren wordt de dmg als EyeManageSupport.dmg aan die draft toegevoegd,
+# SHA256SUMS bijgewerkt en de release gepubliceerd (gh release edit --draft=false). Vereist gh
+# met een token dat alleen contents:write op de fork heeft (README stap 11). Alleen de
+# Apple-chip-dmg (aarch64): EyeManageSupport.dmg is één bestand.
 # =============================================================================
 set -euo pipefail
 
-INPUT="${1:-}"
-OUT_DIR="${2:-$PWD/signed}"
+RELEASE_TAG=""
+POSITIONAL=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --release) RELEASE_TAG="${2:-}"; shift 2 || { echo "--release vereist een tag" >&2; exit 2; } ;;
+        --release=*) RELEASE_TAG="${1#--release=}"; shift ;;
+        *) POSITIONAL+=("$1"); shift ;;
+    esac
+done
+INPUT="${POSITIONAL[0]:-}"
+OUT_DIR="${POSITIONAL[1]:-$PWD/signed}"
 if [[ -z "$INPUT" || ! -e "$INPUT" ]]; then
-    echo "Gebruik: $0 <rdgen.dmg|App.app> [uitvoermap]" >&2
+    echo "Gebruik: $0 <rdgen.dmg|App.app> [uitvoermap] [--release <support-tag>]" >&2
     exit 2
 fi
 
@@ -60,6 +76,28 @@ xcrun --find notarytool >/dev/null 2>&1 || fail "xcrun notarytool ontbreekt (Xco
 xcrun --find stapler >/dev/null 2>&1 || fail "xcrun stapler ontbreekt (Xcode Command Line Tools)"
 [[ -f "$MAC_ENTITLEMENTS" ]] || fail "entitlements niet gevonden: $MAC_ENTITLEMENTS"
 plutil -lint "$MAC_ENTITLEMENTS" >/dev/null || fail "entitlements geen geldige plist: $MAC_ENTITLEMENTS"
+
+# --release: alles vooraf controleren, zodat we niet pas na een notarisatie van minuten falen.
+SUPPORT_RELEASE_REPO="${SUPPORT_RELEASE_REPO:-Big-Brain-Systems-sas/rdgen-eyemanage}"
+RELEASE_ASSET="EyeManageSupport.dmg"
+if [[ -n "$RELEASE_TAG" ]]; then
+    [[ "$RELEASE_TAG" =~ ^support-[A-Za-z0-9._-]+$ ]] || fail "--release verwacht een tag support-<versie>-<run>, kreeg '$RELEASE_TAG'"
+    case "$(basename "$INPUT")" in
+        *x86_64*) fail "--release neemt alleen de Apple-chip-dmg (aarch64) als $RELEASE_ASSET; Intel-dmg niet publiceren via dit pad" ;;
+    esac
+    PATH="$PATH:$HOME/bin:/usr/local/bin:/opt/homebrew/bin"
+    command -v gh >/dev/null 2>&1 || fail "gh (GitHub CLI) ontbreekt op deze Mac. Installeren: zie eyemanage/README.md stap 11
+      (gh_<versie>_macOS_universal.pkg van https://github.com/cli/cli/releases), daarna
+      gh auth login --with-token < <bestand-met-fine-grained-token>  (alleen Contents: read+write op $SUPPORT_RELEASE_REPO)"
+    gh auth status >/dev/null 2>&1 || fail "gh is niet ingelogd: gh auth login --with-token < <tokenbestand> (zie README stap 11)"
+    is_draft="$(gh release view "$RELEASE_TAG" -R "$SUPPORT_RELEASE_REPO" --json isDraft --jq .isDraft 2>/dev/null || true)"
+    [[ "$is_draft" == "true" ]] || fail "release $RELEASE_TAG niet gevonden als draft in $SUPPORT_RELEASE_REPO (al gepubliceerd, of verkeerde tag?)"
+    assets="$(gh release view "$RELEASE_TAG" -R "$SUPPORT_RELEASE_REPO" --json assets --jq '.assets[].name')"
+    for a in EyeManageSupport-install.exe EyeManageSupport.msi SHA256SUMS; do
+        grep -qx "$a" <<<"$assets" || fail "release $RELEASE_TAG mist $a (Windows-build niet compleet?)"
+    done
+    echo "Release $RELEASE_TAG (draft) gevonden; dmg wordt na notarisatie toegevoegd en gepubliceerd."
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/emsupport-sign.XXXXXX")"
 MOUNTS=()
@@ -226,3 +264,23 @@ echo
 echo "Klaar: $DMG"
 echo "  Developer ID-gesigneerd ($TEAM_ID), genotariseerd, ticket gestapeld, Gatekeeper accepted."
 shasum -a 256 "$DMG"
+
+# --- 8. (optioneel) release publiceren ---------------------------------------
+if [[ -n "$RELEASE_TAG" ]]; then
+    echo "[8/8] $RELEASE_ASSET toevoegen aan $RELEASE_TAG en publiceren"
+    rel="$WORK/release"; mkdir -p "$rel"
+    cp "$DMG" "$rel/$RELEASE_ASSET"
+    gh release download "$RELEASE_TAG" -R "$SUPPORT_RELEASE_REPO" -p SHA256SUMS -D "$rel" --clobber \
+        || fail "SHA256SUMS niet te downloaden uit $RELEASE_TAG"
+    grep -v "  $RELEASE_ASSET\$" "$rel/SHA256SUMS" > "$rel/SHA256SUMS.new" || true
+    for a in EyeManageSupport-install.exe EyeManageSupport.msi; do
+        grep -q "  $a\$" "$rel/SHA256SUMS.new" || fail "SHA256SUMS in $RELEASE_TAG mist $a"
+    done
+    ( cd "$rel" && shasum -a 256 "$RELEASE_ASSET" >> SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS && grep "  $RELEASE_ASSET\$" SHA256SUMS | shasum -a 256 -c - )
+    gh release upload "$RELEASE_TAG" -R "$SUPPORT_RELEASE_REPO" --clobber "$rel/$RELEASE_ASSET" "$rel/SHA256SUMS" \
+        || fail "upload naar $RELEASE_TAG mislukt"
+    gh release edit "$RELEASE_TAG" -R "$SUPPORT_RELEASE_REPO" --draft=false --latest \
+        || fail "publiceren van $RELEASE_TAG mislukt (assets staan er wel; handmatig publiceren kan)"
+    echo "  Gepubliceerd: https://github.com/$SUPPORT_RELEASE_REPO/releases/tag/$RELEASE_TAG"
+    echo "  web1 haalt hem binnen 15 minuten op (fetch-support-release.timer)."
+fi

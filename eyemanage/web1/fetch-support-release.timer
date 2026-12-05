@@ -1,0 +1,11 @@
+# Elke 15 minuten controleren of er een nieuwe EyeManage Support-release is (DT-66666-26).
+[Unit]
+Description=EyeManage Support release elke 15 minuten ophalen
+
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=60
+Persistent=true
+
+[Install]
+WantedBy=timers.target

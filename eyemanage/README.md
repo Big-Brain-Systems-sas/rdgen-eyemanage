@@ -14,6 +14,9 @@ instellingen en levert hem terug aan de webapp.
 | `deploy/Caddyfile.rdgen` | siteblok voor web1: basic-auth op de UI, runner-paden open |
 | `macos/sign-notarize.sh` | rdgen-dmg op mac-studio hersigneren, notariseren, stapelen |
 | `macos/Release.entitlements` | entitlements uit RustDesk 1.5.3 |
+| `tools/gen-config-key.py` | maakt het ed25519-sleutelpaar waarmee rdgen `custom_.txt` ondertekent |
+| `web1/fetch-support-release.sh` + `.service` + `.timer` | haalt elke 15 min de laatste gepubliceerde release naar `help.eyemanage.work/downloads/` |
+| `web1/index.html` | statische downloadpagina (Windows/Mac, versie uit `versie.json`) |
 
 Wat in de workflows is aangepast (t.o.v. upstream):
 - alle runtime-downloads van patches (`allowCustom.py`, `forcePresetPassword.py`, …) en de
@@ -23,9 +26,22 @@ Wat in de workflows is aangepast (t.o.v. upstream):
   daarna met `Get-AuthenticodeSignature` dat alles `Valid` is (anders faalt de build).
   Repo-variabele `AZURE_SIGN=false` zet de oude `SIGN_BASE_URL`-route terug. Zonder msi faalt
   de build (de msi installeert de dienst);
-- `docker-build.yml` draait alleen nog handmatig (geen image-push vanuit de fork).
+- `docker-build.yml` draait alleen nog handmatig (geen image-push vanuit de fork);
+- `.github/patches/allowCustom.py` laat de handtekeningcontrole van RustDesk op `custom_.txt`
+  **staan** en vervangt alleen de ingebouwde sleutel door repo-variabele `CONFIG_PUBKEY`;
+  ontbreekt of klopt die niet, dan faalt de build (alle generator-workflows);
+- `generator-windows.yml` maakt na het signeren een **draft release** `support-<versie>-<run>`
+  met `EyeManageSupport-install.exe`, `EyeManageSupport.msi` en `SHA256SUMS` (alleen als de
+  app-naam `EyeManageSupport` is en Azure-signing aan staat). De upload naar rdgen blijft.
 
-Wat in de webapp is aangepast: de publieke runner-paden zijn aan één lopende build gekoppeld
+Hoe een build bij de klant komt:
+rdgen-formulier → Windows-build (Azure-gesigneerd) → draft release → macOS-build →
+`sign-notarize.sh --release <tag>` op mac-studio (dmg erbij, publiceren) → web1 haalt de
+gepubliceerde release binnen 15 min op → `https://help.eyemanage.work/downloads/`.
+
+Wat in de webapp is aangepast: rdgen **ondertekent** de instellingen (`custom_.txt`) met een
+eigen ed25519-sleutel (`RDGEN_CONFIG_SIGNING_KEY_FILE`, PRESET *Hoe rdgen de instellingen
+doorgeeft*); zonder sleutel weigert rdgen elke build. De publieke runner-paden zijn aan één lopende build gekoppeld
 (uploadtoken per build, zip alleen tijdens de build, cleanzip op de vastgelegde zip-naam),
 zie *Risico's open paden*. Nieuwe migratie `rdgenerator/migrations/0003_…`; die draait bij
 `docker compose up --build` vanzelf (`Dockerfile`: `manage.py migrate`).
@@ -73,7 +89,15 @@ cd /opt && git clone https://github.com/Big-Brain-Systems-sas/rdgen-eyemanage.gi
 cd /opt/rdgen-eyemanage/eyemanage/deploy
 mkdir -p data/exe data/png data/temp_zips && chown -R 1000:1000 data
 cp rdgen.env.example rdgen.env && chmod 600 rdgen.env   # invullen, zie stap 5 en 6
-docker compose up -d --build
+docker compose build
+# Config-sleutel (eenmalig): private sleutel blijft op appl1, publieke sleutel naar stap 6.
+mkdir -p secrets && chown 1000:1000 secrets && chmod 700 secrets
+docker run --rm --user 1000:1000 --entrypoint python \
+  -v "$PWD/../tools:/tools:ro" -v "$PWD/secrets:/out" \
+  rdgen-eyemanage:local /tools/gen-config-key.py /out/config-signing.key
+#   → drukt alleen de PUBLIEKE sleutel af (base64, 44 tekens): wordt CONFIG_PUBKEY in stap 6
+chmod 400 secrets/config-signing.key
+docker compose up -d
 docker compose ps        # healthy
 curl -sI http://100.64.0.6:21130/ | head -1
 ```
@@ -82,6 +106,14 @@ Waarden in `rdgen.env`: `SECRET_KEY`, `ZIP_PASSWORD` en `SH_SECRET` elk een eige
 willekeurige string (Bitwarden). **`SH_SECRET` nooit leeg**: dan gaat elke Windows-build naar
 `sh-generator-windows.yml`, die géén Azure-signing heeft. `GHBEARER` uit stap 5.
 Bijwerken later: `git pull && docker compose up -d --build`.
+
+**Config-sleutel bewaren:** de inhoud van `secrets/config-signing.key` als back-up in Bitwarden
+(BWS), naam bv. `rdgen_config_signing_key`; niet in git (`deploy/.gitignore`), niet in
+`rdgen.env`. Kwijt = nieuw sleutelpaar, nieuwe `CONFIG_PUBKEY` en **alle clients opnieuw
+bouwen en uitrollen**: bestaande clients accepteren alleen de oude sleutel. Gelekt = hetzelfde,
+want met de private sleutel kan iemand een `custom_.txt` maken die onze client accepteert.
+Controle: `docker compose logs rdgen | grep -i "Build refused"` is leeg; een build zonder
+sleutel geeft op de site *Config signing key missing or invalid*.
 
 Vangnet voor achtergebleven instellingen-zips (bv. een build die nooit startte), als
 `/etc/cron.d/rdgen-temp-zips`:
@@ -112,6 +144,7 @@ Settings → Secrets and variables → Actions:
 |---|---|---|
 | Secret | `GENURL` | `https://rdgen.eyemanage.work` (gelijk aan `GENURL` in `rdgen.env`) |
 | Secret | `ZIP_PASSWORD` | gelijk aan `ZIP_PASSWORD` in `rdgen.env` |
+| Variable (**verplicht**) | `CONFIG_PUBKEY` | publieke sleutel uit stap 4 (base64, 32 bytes). Ontbreekt hij, dan faalt elke build in stap *allow custom.txt* |
 | Variable (optioneel) | `AZURE_SIGN_PROFILE` | alleen als je een apart certificaatprofiel wilt; standaard `EyeManageStation` (uit `station-azure-sign.json` in EyeManage) |
 | Variable (alleen noodgeval) | `AZURE_SIGN` | `false` = terug naar ongesigneerd/`SIGN_BASE_URL`; niet zetten = Azure |
 
@@ -156,37 +189,98 @@ workflows, go ahead and enable them*. Controleer dat `Custom Windows Client Gene
 2. De wachtpagina linkt naar de GitHub-run. Duur ≈ 45-60 min. In de run moeten de stappen
    *Verify inner signatures* en *Verify installer signatures* alleen `Valid` tonen met
    `Big Brain Systems` als subject.
-3. Download `EyeManageSupport-install.exe` en `.msi` van de resultaatpagina.
+   Stap *allow custom.txt* meldt `config public key set at src/common.rs:<regel>`. Aan het eind
+   staat een **draft release** `support-<versie>-<run>` in de fork (tab Releases; de tag staat
+   ook als notice in de run). Die is nog niet zichtbaar voor web1.
+3. Download `EyeManageSupport-install.exe` en `.msi` van de resultaatpagina (voor de test).
 4. Zelfde formulier, platform *macOS*, *Name for EXE file* `EyeManageSupport`. Resultaat:
    `EyeManageSupport-x86_64.dmg` en `EyeManageSupport-aarch64.dmg` (nog niet notarized).
+   Voor de release gebruiken we alleen de **aarch64** (Apple-chip).
 5. Testen op een schone Windows-machine: MSI installeren → `sc query EyeManageSupport` draait;
    app toont alleen ID + eenmalig wachtwoord; Instellingen heeft geen tab Netwerk. Ook de exe
    (`EyeManageSupport-install.exe`) op een tweede machine doorlopen. De klant ziet overal
    `EyeManageSupport` (zonder spatie, PRESET §1).
 
-### 11. macOS hersigneren op mac-studio
+### 11. macOS hersigneren op mac-studio en release publiceren
+
+Eenmalig op mac-studio:
+1. `git clone https://github.com/Big-Brain-Systems-sas/rdgen-eyemanage.git ~/rdgen-eyemanage`.
+2. **gh installeren** (er is geen Homebrew): `gh_<versie>_macOS_universal.pkg` van
+   <https://github.com/cli/cli/releases> downloaden en `sudo installer -pkg gh_*.pkg -target /`
+   (installeert in `/usr/local/bin/gh`). Controle: `gh --version`.
+3. **Token voor releases**: github.com → Fine-grained tokens → Resource owner
+   Big-Brain-Systems-sas, *Only select repositories* → `rdgen-eyemanage`, Repository permissions
+   **Contents: Read and write** (Metadata: Read automatisch), verder niets; vervaldatum in de
+   agenda, waarde in Bitwarden. Op mac-studio:
+   `gh auth login --hostname github.com --with-token < ~/signing/gh-release-token && rm ~/signing/gh-release-token`
+   (token via een bestand, niet op de opdrachtregel). Controle: `gh auth status`.
+
+Per build (tag uit stap 10.2):
 
 ```bash
-scp EyeManageSupport-*.dmg mac-studio:~/rdgen-in/
+scp EyeManageSupport-aarch64.dmg mac-studio:~/rdgen-in/
 ssh mac-studio 'cd ~/rdgen-eyemanage && git pull -q && \
-  for f in ~/rdgen-in/EyeManageSupport-*.dmg; do bash eyemanage/macos/sign-notarize.sh "$f" ~/rdgen-out || exit 1; done'
-scp 'mac-studio:~/rdgen-out/EyeManageSupport-*.dmg' .
+  bash eyemanage/macos/sign-notarize.sh ~/rdgen-in/EyeManageSupport-aarch64.dmg ~/rdgen-out --release support-<versie>-<run>'
 ```
 
-(eenmalig: `git clone https://github.com/Big-Brain-Systems-sas/rdgen-eyemanage.git ~/rdgen-eyemanage`
-op mac-studio). Het script ontgrendelt de keychain zelf in dezelfde SSH-sessie
+Met `--release` controleert het script vóór het signeren dat gh er is en ingelogd is, dat de
+tag als **draft** bestaat en dat de exe, msi en `SHA256SUMS` erin staan; anders stopt het met
+een instructie. Na notarisatie voegt het `EyeManageSupport.dmg` toe, werkt `SHA256SUMS` bij en
+publiceert de release (`gh release edit --draft=false --latest`). Zonder `--release` werkt het
+script als vroeger (alleen signeren; de dmg haal je dan zelf op met `scp`). Het script ontgrendelt de keychain zelf in dezelfde SSH-sessie
 (anders `errSecInternalComponent`), controleert dat `Contents/Resources/custom_.txt` er met
 de preset in zit, signeert binnen → buiten met hardened runtime + timestamp, maakt een nieuwe
 dmg, notariseert (`notarytool --keychain-profile station-notary`), staplet en eindigt met
 `spctl` = *accepted, source=Notarized Developer ID*. Elke afwijking = exit ≠ 0.
 
-### 12. Bestanden naar de downloadplek
+### 12. Downloadpagina op web1 (help.eyemanage.work/downloads)
 
-Er is nog geen downloadplek of -pagina (open punt). Te publiceren:
-`EyeManageSupport-install.msi` (aanbevolen: installeert en start de dienst),
-`EyeManageSupport-install.exe` (zelfde, als exe), `EyeManageSupport-aarch64.dmg` (Apple-chip),
-`EyeManageSupport-x86_64.dmg` (Intel-Mac). Daarna de builds op appl1 opruimen
-(`data/exe/<uuid>/`).
+Eenmalig op web1 (als root; de repo hoeft er niet te staan, alleen deze vier bestanden uit
+`eyemanage/web1/`):
+
+```bash
+useradd --system --no-create-home --shell /usr/sbin/nologin supportdl
+install -d -o supportdl -g supportdl -m 0755 /opt/www-html/help.eyemanage.work/downloads
+install -o root -g root -m 0755 fetch-support-release.sh /usr/local/bin/fetch-support-release.sh
+install -o root -g root -m 0644 fetch-support-release.service fetch-support-release.timer /etc/systemd/system/
+install -o root -g root -m 0644 index.html /opt/www-html/help.eyemanage.work/downloads/index.html
+systemctl daemon-reload && systemctl enable --now fetch-support-release.timer
+systemctl start fetch-support-release.service && journalctl -u fetch-support-release -n 20 --no-pager
+```
+
+- Vereist op web1: `curl`, `python3`, `sha256sum`, `flock` (util-linux).
+- `supportdl` heeft alleen schrijfrecht op de downloadmap (eigenaar, plus `ReadWritePaths` en
+  `ProtectSystem=strict` in de service). `index.html` is van root; het script raakt hem niet.
+- Zolang er geen gepubliceerde release is, meldt de log *geen gepubliceerde release met tag
+  support-\** en blijft de map leeg; dat is goed. Een release zonder dmg (of met een checksum
+  die niet klopt) wordt overgeslagen: de vorige versie blijft staan.
+- Archief: `downloads/archief/<tag>/` (laatste 5).
+
+**Caddy op web1:** onbekend of `help.eyemanage.work` al een `file_server` heeft; dat blok niet
+blind overschrijven. Nodig binnen het bestaande siteblok van `help.eyemanage.work`:
+
+```caddy
+handle_path /downloads/* {
+    root * /opt/www-html/help.eyemanage.work/downloads
+    @bin path *.exe *.msi *.dmg
+    header @bin Content-Disposition attachment
+    header @bin Cache-Control "no-cache"
+    header /versie.json Cache-Control "no-store"
+    @hidden path /.* /archief/*/.*
+    respond @hidden 404
+    file_server
+}
+redir /downloads /downloads/ 308
+```
+
+`handle_path` haalt `/downloads` van het pad af, zodat `root` naar de map zelf wijst. Staat
+`help.eyemanage.work` al met `root /opt/www-html/help.eyemanage.work` en een `file_server`,
+dan werkt `/downloads/` ook zonder dit blok, maar zet de `header`- en `@hidden`-regels er dan
+wel bij (verborgen `.incoming.*`/`.fetch.lock` niet serveren). `caddy validate` en
+`systemctl reload caddy`. Controle: `curl -sI https://help.eyemanage.work/downloads/EyeManageSupport.msi`
+→ 200 met `Content-Disposition: attachment`.
+
+Na een geslaagde release de builds op appl1 opruimen (`data/exe/<uuid>/`).
 
 ### 13. Open punt server: relay op hostnaam
 
@@ -208,6 +302,20 @@ De runners hebben geen inloggegevens, dus vier paden staan zonder basic-auth ope
 | `GET /get_png` | uuid- en bestandsnaamcontrole (`_safe_parts`) | iconen van een build zijn op te halen met uuid + naam; geen geheimen |
 | `POST /cleanzip` | uuid moet een geldige uuid zijn; verwijdert alleen de zip die bij die build is vastgelegd | wie een lopende uuid kent, kan de zip te vroeg weghalen: build faalt, geen lek |
 | `POST /save_custom_client` | `Authorization: Bearer <token>`: per build een willekeurig token, alleen als hash opgeslagen, aan de runner gegeven binnen de versleutelde zip; alleen tijdens een lopende build; Caddy: POST en max. 300 MB | wie `ZIP_PASSWORD` én een lopende zip heeft, kan een bestand voor die build uploaden. Daarom `ZIP_PASSWORD` behandelen als geheim (Bitwarden), niet hergebruiken |
+
+**Eigen `custom_.txt` (misbruik van de client) is dicht.** De client controleert de
+handtekening op `custom_.txt` tegen onze publieke sleutel (`CONFIG_PUBKEY`, ingebakken bij de
+build). Een zelfgemaakte of gewijzigde `custom_.txt` naast de exe of in de app-bundel (bv.
+met een andere server, uitgaande verbindingen of een vast wachtwoord) wordt genegeerd: de
+client start dan zonder custom-instellingen, als standaard RustDesk, niet met andermans
+instellingen. Wie de private sleutel op appl1 heeft, kan wel een geldige config maken; zie
+*Config-sleutel bewaren* in stap 4.
+
+**Releases.** Job *build-for-windows-flutter* heeft `contents: write` (draft release maken).
+Dat token geldt alleen in die run; wat de job draait staat op master (branch protection
+hieronder). Het mac-token in stap 11 mag alleen releases/inhoud van deze fork schrijven. web1
+leest zonder token en neemt alleen een gepubliceerde (geen draft) release met alle vier
+bestanden en kloppende `SHA256SUMS`.
 
 Overige maatregelen:
 - **Cron op appl1** (stap 4) ruimt zips ouder dan 3 uur op, ook als `cleanzip` nooit kwam.

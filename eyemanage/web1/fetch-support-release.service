@@ -1,0 +1,28 @@
+# EyeManage Support: laatste release ophalen naar help.eyemanage.work/downloads (DT-66666-26).
+# Installatie: eyemanage/README.md, stap 12. Draait als supportdl, alleen schrijfrecht op de downloadmap.
+[Unit]
+Description=EyeManage Support release ophalen naar help.eyemanage.work/downloads
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=supportdl
+Group=supportdl
+ExecStart=/usr/local/bin/fetch-support-release.sh
+SyslogIdentifier=fetch-support-release
+UMask=0022
+# Afscherming: alleen de downloadmap is schrijfbaar.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/www-html/help.eyemanage.work/downloads
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+CapabilityBoundingSet=

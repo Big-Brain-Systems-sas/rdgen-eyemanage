@@ -39,42 +39,42 @@ Regels in rdgen zelf: `rdgenerator/views.py` in deze repo.
   lokale config, dan in de defaults (`hbb_common/config.rs:1381` met `get_or` op `:2840`), en
   `set_option` weigert een sleutel die in de override staat (`is_option_can_save`, `:2855`).
   De UI toont zo'n optie als vast (grijs).
-- rdgen-formulier → JSON: `rdgenerator/views.py:201-321`. Velden die het formulier niet heeft,
+- rdgen-formulier → JSON: `rdgenerator/views.py:263-383`. Velden die het formulier niet heeft,
   gaan via het tekstvak **Override settings** (`overrideManual`): elke regel `sleutel=waarde`
   komt in `override-settings`, behalve de "hard"-sleutels die naar top-level gaan
-  (`views.py:294-321`). Een regel daar overschrijft ook wat het formulier eerder zette.
+  (`views.py:356-383`). Een regel daar overschrijft ook wat het formulier eerder zette.
 
 ## 1. Formuliervelden
 
 | Formulierveld | Waarde | Wordt in custom_.txt / build | Bewijs |
 |---|---|---|---|
-| Platform | `Windows 64Bit` (build 1), `macOS` (build 2) | kiest `generator-windows.yml` / `generator-macos.yml` | `views.py:330-341` |
-| Self-hosted secret (`sh_secret_field`, als het formulier het toont) | **leeg laten** | gelijk aan `SH_SECRET` → `sh-generator-windows.yml`, die route heeft géén Azure-signing | `views.py:74-75`, `:331-333` |
+| Platform | `Windows 64Bit` (build 1), `macOS` (build 2) | kiest `generator-windows.yml` / `generator-macos.yml` | `views.py:392-403` |
+| Self-hosted secret (`sh_secret_field`, als het formulier het toont) | **leeg laten** | gelijk aan `SH_SECRET` → `sh-generator-windows.yml`, die route heeft géén Azure-signing | `views.py:136-137`, `:393-395` |
 | Version | `1.5.3` | git-tag van RustDesk die gebouwd wordt | `forms.py:23`, workflow step *Checkout source code* |
-| Name for EXE file | Windows: `EyeManageSupport-install`; macOS: `EyeManageSupport` | bestandsnaam van exe/msi/dmg | `views.py:117` |
-| Custom App Name | `EyeManageSupport` (zonder spatie, zie *App-naam* hieronder) | `app-name` (top-level) + productnaam in de build: `EyeManageSupport` | `views.py:116`, `:209-210`; `src/common.rs:2628` |
-| Connection direction | `Incoming Only` | `conn-type=incoming` (top-level) | `views.py:203-204`; `hbb_common/config.rs:2870` (`is_incoming_only`) |
-| Disable Installation | `No, enable installation` | geen `disable-installation` | `views.py:205-206`; `hbb_common/config.rs:2917` |
-| Disable Settings | `No, enable settings` | geen `disable-settings` (we verbergen alleen het netwerkdeel, §2) | `views.py:207-208` |
-| Host | `rustdesk.eyemanage.work` | ingebakken als standaardserver (sed op `rs-ny.rustdesk.com`) én `override-settings.custom-rendezvous-server` | workflow step *set server, serverPort, key, and apiserver*; `views.py:287-288`; `hbb_common/config.rs:116` |
-| Port | leeg (= `21116`) | rendezvous 21116, relay 21117, ws 21118/21119 | `views.py:99-100`, workflow zelfde step |
+| Name for EXE file | Windows: `EyeManageSupport-install`; macOS: `EyeManageSupport` | bestandsnaam van exe/msi/dmg | `views.py:179` |
+| Custom App Name | `EyeManageSupport` (zonder spatie, zie *App-naam* hieronder) | `app-name` (top-level) + productnaam in de build: `EyeManageSupport` | `views.py:178`, `:271-272`; `src/common.rs:2628` |
+| Connection direction | `Incoming Only` | `conn-type=incoming` (top-level) | `views.py:265-266`; `hbb_common/config.rs:2870` (`is_incoming_only`) |
+| Disable Installation | `No, enable installation` | geen `disable-installation` | `views.py:267-268`; `hbb_common/config.rs:2917` |
+| Disable Settings | `No, enable settings` | geen `disable-settings` (we verbergen alleen het netwerkdeel, §2) | `views.py:269-270` |
+| Host | `rustdesk.eyemanage.work` | ingebakken als standaardserver (sed op `rs-ny.rustdesk.com`) én `override-settings.custom-rendezvous-server` | workflow step *set server, serverPort, key, and apiserver*; `views.py:349-350`; `hbb_common/config.rs:116` |
+| Port | leeg (= `21116`) | rendezvous 21116, relay 21117, ws 21118/21119 | `views.py:161-162`, workflow zelfde step |
 | Key | `<HBBS_PUBLIC_KEY>`: inhoud van `id_ed25519.pub` van hbbs (vult Richard in, niet in git) | ingebakken als `RS_PUB_KEY` (sed) | `hbb_common/config.rs:117`; fallback `src/common.rs:2166-2176` |
-| API Server | leeg | rdgen vult `rustdesk.eyemanage.work:21114` in `override-settings.api-server`; er draait daar niets (geen api-server, besluit). Wordt genegeerd door `register-device=N` (§2) | `views.py:103-104`, `:289` |
+| API Server | leeg | rdgen vult `rustdesk.eyemanage.work:21114` in `override-settings.api-server`; er draait daar niets (geen api-server, besluit). Wordt genegeerd door `register-device=N` (§2) | `views.py:165-166`, `:351` |
 | Custom URL for links / downloading new versions | leeg, of de downloadpagina zodra die bestaat | alleen linkteksten in de UI | workflow steps *change url / download link* |
 | Company name | `Big Brain Systems` | productinfo exe/msi | workflow step *change company name* |
-| Custom App Icon / Logo | EyeManage-icoon (PNG) indien gewenst | iconen | `views.py:162-183` |
-| Password approve mode (`passApproveMode`) | `Accept sessions via password` | `override-settings.approve-mode=password` | `views.py:281`; `hbb_common/password_security.rs:77-86` |
-| Verification method | `Use one-time password` | **alleen** `default-settings.verification-method` (klant kan dit wijzigen) → daarom ook in Override settings, zie §2 | `views.py:262` |
-| Permanent password | leeg | geen preset-wachtwoord | `views.py:227-228` |
-| Permissions / Enable … | rdgen-standaard (Custom, alles aan behalve *remote config modification*) | `override-settings.enable-*`, `allow-remote-config-modification=N` | `views.py:264-286`; `keys.rs:55`, `:289` |
-| Hide connection window | uit | `allow-hide-cm=N` | `views.py:276-282` |
+| Custom App Icon / Logo | EyeManage-icoon (PNG) indien gewenst | iconen | `views.py:224-245` |
+| Password approve mode (`passApproveMode`) | `Accept sessions via password` | `override-settings.approve-mode=password` | `views.py:343`; `hbb_common/password_security.rs:77-86` |
+| Verification method | `Use one-time password` | **alleen** `default-settings.verification-method` (klant kan dit wijzigen) → daarom ook in Override settings, zie §2 | `views.py:324` |
+| Permanent password | leeg | geen preset-wachtwoord | `views.py:289-290` |
+| Permissions / Enable … | rdgen-standaard (Custom, alles aan behalve *remote config modification*) | `override-settings.enable-*`, `allow-remote-config-modification=N` | `views.py:326-348`; `keys.rs:55`, `:289` |
+| Hide connection window | uit | `allow-hide-cm=N` | `views.py:338-344` |
 | Remove new version notification | aan (wij bepalen updates zelf) | sed in Flutter-UI | workflow step *removeNewVersionNotif* |
 
 **App-naam: `EyeManageSupport`, zonder spatie.** RustDesk kent één naam voor alles: de
 runtime-naam `APP_NAME` uit `app-name` (`src/common.rs:2628`, `get_app_name` `:1226-1228`).
 Met een spatie gaat het mis bij het zelf installeren van de dienst, want die wordt ongequote
 aangemaakt: `sc create {app_name} binpath= …` (`src/platform/windows.rs:4101`). Daarom intern
-`EyeManageSupport`, gelijk aan de productnaam die rdgen in de build zet (`views.py:116`).
+`EyeManageSupport`, gelijk aan de productnaam die rdgen in de build zet (`views.py:178`).
 
 Waar ziet de klant de naam, en kan daar "EyeManage Support" met spatie staan? Onderzocht in
 1.5.3; alle plekken lezen dezelfde naam als de dienst:
@@ -123,10 +123,10 @@ register-device=N
 | `register-device=N` | Geen api-server (besluit): de client meldt zich nergens aan en doet geen heartbeat/sync naar `:21114`. `get_api_server` geeft dan altijd een lege string, dus de `api-server` die rdgen zet wordt genegeerd. | in `KEYS_BUILDIN_SETTINGS` `keys.rs:365`; `Config::no_register_device()` `hbb_common/config.rs:1303-1310` (leest `BUILTIN_SETTINGS`, waarde `N`); `get_api_server` `src/common.rs:1270-1273` |
 
 Al door rdgen zelf vast gezet (niets extra nodig): `custom-rendezvous-server`
-(`views.py:288`), `api-server` (`:289`, genegeerd door `register-device=N`), `allow-remote-config-modification=N` (`:273`),
-`hide-powered-by-me=Y` (`:225`).
+(`views.py:350`), `api-server` (`:351`, genegeerd door `register-device=N`), `allow-remote-config-modification=N` (`:335`),
+`hide-powered-by-me=Y` (`:287`).
 
-Bewust **niet** in de preset (keuze voor Richard, zie README open punten):
+Bewust **niet** in de preset (keuze voor Richard; desgewenst als override-regel toevoegen):
 `hide-stop-service=Y` (klant kan de dienst dan niet meer stoppen, `keys.rs:125`),
 `hide-security-settings=Y` (`keys.rs:119`), `disable-settings=Y` (hele instellingen weg).
 
@@ -199,6 +199,6 @@ Alleen *Windows 64Bit* via `generator-windows.yml` (Azure Artifact Signing) en m
 - *Windows 32Bit* (`generator-windows-x86.yml`): geen Azure-stappen, alleen de oude
   `SIGN_BASE_URL`-route, die wij niet inrichten;
 - elke build waarbij het formulierveld `sh_secret_field` gelijk is aan `SH_SECRET`
-  (`views.py:74-75`): die gaat naar `sh-generator-windows.yml`, ook zonder Azure-stappen.
+  (`views.py:136-137`): die gaat naar `sh-generator-windows.yml`, ook zonder Azure-stappen.
   Daarom `SH_SECRET` altijd een lange willekeurige waarde en het veld leeg laten.
 Deze builds niet aan klanten uitleveren.

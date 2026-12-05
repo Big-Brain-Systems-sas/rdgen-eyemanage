@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'">
+<title>EyeManage Support downloaden</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: #f4f6f8; color: #1f2933; }
+  main { max-width: 640px; margin: 3rem auto; padding: 2rem; background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+  h1 { margin-top: 0; font-size: 1.6rem; }
+  .knoppen { display: flex; gap: 1rem; flex-wrap: wrap; margin: 1.5rem 0; }
+  a.knop { flex: 1 1 220px; display: block; text-align: center; padding: 1rem; border-radius: 8px; background: #0b5cad; color: #fff; text-decoration: none; font-weight: 600; font-size: 1.1rem; }
+  a.knop:hover, a.knop:focus { background: #08467f; }
+  a.knop small { display: block; font-weight: 400; font-size: .85rem; opacity: .9; }
+  ol { padding-left: 1.2rem; line-height: 1.6; }
+  .versie { color: #52606d; font-size: .9rem; }
+  .klein { font-size: .85rem; color: #52606d; }
+</style>
+</head>
+<body>
+<main>
+  <h1>EyeManage Support</h1>
+  <p>Installeer, open EyeManageSupport en geef je ID door aan support.</p>
+
+  <div class="knoppen">
+    <a class="knop" href="EyeManageSupport-install.exe" download>Windows<small>EyeManageSupport-install.exe</small></a>
+    <a class="knop" href="EyeManageSupport.dmg" download>Mac<small>EyeManageSupport.dmg (Apple-chip)</small></a>
+  </div>
+
+  <ol>
+    <li>Download het bestand voor je computer en open het.</li>
+    <li>Windows: klik op <em>Installeren</em>. Mac: sleep EyeManageSupport naar <em>Programma's</em> en open het.</li>
+    <li>Geef support het ID en het eenmalige wachtwoord dat je in het venster ziet.</li>
+  </ol>
+
+  <p class="versie" id="versie">Versie: zie <a href="versie.json">versie.json</a></p>
+  <p class="klein">Liever een MSI voor uitrol? <a href="EyeManageSupport.msi" download>EyeManageSupport.msi</a> · Controlesommen: <a href="SHA256SUMS">SHA256SUMS</a></p>
+</main>
+<script>
+  fetch('versie.json', { cache: 'no-store' })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (v) {
+      if (!v || !v.versie) { return; }
+      var d = v.gepubliceerd ? new Date(v.gepubliceerd) : null;
+      var datum = d && !isNaN(d) ? d.toLocaleDateString('nl-NL', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+      document.getElementById('versie').textContent =
+        'Versie ' + v.versie + (v.build ? ' (build ' + v.build + ')' : '') + (datum ? ', ' + datum : '');
+    })
+    .catch(function () {});
+</script>
+</body>
+</html>

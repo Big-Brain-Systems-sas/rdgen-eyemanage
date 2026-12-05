@@ -94,7 +94,8 @@ jobs:
     # deployments to the master branch (Settings -> Environments -> rustdesk-release).
     environment: rustdesk-release
     permissions:
-      contents: read
+      # contents: write only for the draft release of EyeManage Support (step below)
+      contents: write
       id-token: write
     strategy:
       fail-fast: false
@@ -878,6 +879,31 @@ jobs:
             if ($s.Status -ne 'Valid') { $bad++ }
           }
           if ($bad -gt 0) { Write-Error "$bad installers without a valid Authenticode signature"; exit 1 }
+
+      # EyeManage Support: put the signed installers in a DRAFT release of this fork.
+      # eyemanage/macos/sign-notarize.sh --release <tag> adds the notarized dmg and publishes it;
+      # web1 (eyemanage/web1/fetch-support-release.sh) only picks up published releases.
+      # Fixed asset names, independent of the rdgen file name; the upload to rdgen stays as is.
+      - name: Draft release for EyeManage Support
+        if: env.AZURE_SIGN == 'true' && env.appname == 'EyeManageSupport'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION_IN: ${{ inputs.app_version || inputs.version }}
+        run: |
+          set -euo pipefail
+          ver="$(printf '%s' "$APP_VERSION_IN" | tr -c 'A-Za-z0-9._-' '-')"
+          tag="support-${ver}-${{ github.run_number }}"
+          rel="$RUNNER_TEMP/support-release"
+          rm -rf "$rel" && mkdir -p "$rel"
+          cp ./SignOutput/rustdesk.exe "$rel/EyeManageSupport-install.exe"
+          cp ./SignOutput/rustdesk.msi "$rel/EyeManageSupport.msi"
+          ( cd "$rel" && sha256sum EyeManageSupport-install.exe EyeManageSupport.msi > SHA256SUMS && cat SHA256SUMS )
+          gh release create "$tag" --repo "${{ github.repository }}" --draft \
+            --target "${{ github.sha }}" --title "EyeManage Support $ver (build ${{ github.run_number }})" \
+            --notes "Windows: Authenticode (Azure Artifact Signing), run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. macOS-dmg volgt via sign-notarize.sh --release $tag." \
+            "$rel/EyeManageSupport-install.exe" "$rel/EyeManageSupport.msi" "$rel/SHA256SUMS"
+          echo "::notice::Draft release $tag created; finish with: sign-notarize.sh <dmg> <out> --release $tag"
 
       - name: zip exe and msi
         if: env.AZURE_SIGN != 'true'
