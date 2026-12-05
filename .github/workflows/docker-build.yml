@@ -1,12 +1,9 @@
 name: update docker image
 
+# EyeManage: no automatic image builds/pushes from this fork (we build the image
+# locally on appl1 from eyemanage/deploy/compose.yml). Manual run only.
 on:
-  push:
-    branches:
-      - dev
-      - master
-    tags:
-      - 'v*.*.*'
+  workflow_dispatch:
 
 jobs:
   build:

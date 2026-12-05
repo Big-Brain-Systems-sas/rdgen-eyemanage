@@ -20,6 +20,8 @@ on:
         type: string
 
 env:
+  # EyeManage: ed25519 public key for the signed custom config (see .github/patches/allowCustom.py).
+  CONFIG_PUBKEY: "${{ vars.CONFIG_PUBKEY }}"
   SCITER_RUST_VERSION: "1.75" # https://github.com/rustdesk/rustdesk/discussions/7503, also 1.78 has ABI change which causes our sciter version not working, https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
   RUST_VERSION: "1.75" # sciter failed on m1 with 1.78 because of https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
   CARGO_NDK_VERSION: "3.1.2"
@@ -157,7 +159,7 @@ jobs:
         if: ${{ env.update_public_key != '' }}
         shell: bash
         run: |
-          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allow_custom_update.py
+          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allow_custom_update.py
           python3 allow_custom_update.py \
             --rustdesk-root . \
             --update-url "${{ env.downloadLink}}/api/version/latest" \
@@ -367,18 +369,18 @@ jobs:
           retry_wait_seconds: 15
           shell: bash
           command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allowCustom.py
-            python allowCustom.py
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/forcePresetPassword.py
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allowCustom.py
+            python allowCustom.py || exit 1
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/forcePresetPassword.py
             python forcePresetPassword.py
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/removeSetupServerTip.diff
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/removeSetupServerTip.diff
             git apply removeSetupServerTip.diff
             echo -n '${{ env.custom }}' > ./custom_.txt
 
       - name: apply theme colors
         shell: bash
         run: |
-          wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/themeColors.py
+          wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/themeColors.py
           python themeColors.py
           
       - name: change url to custom
@@ -427,7 +429,7 @@ jobs:
           retry_wait_seconds: 15
           shell: bash
           command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/xoffline.py
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/xoffline.py
             python xoffline.py
 
       - name: hide-cm
@@ -439,7 +441,7 @@ jobs:
           retry_wait_seconds: 15
           shell: bash
           command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/hidecm.diff
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/hidecm.diff
             git apply hidecm.diff
         
       - name: removeNewVersionNotif
@@ -885,7 +887,7 @@ jobs:
         if: ${{ env.update_public_key != '' }}
         shell: bash
         run: |
-          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allow_custom_update.py
+          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allow_custom_update.py
           python3 allow_custom_update.py \
             --rustdesk-root . \
             --update-url "${{ env.downloadLink}}/api/version/latest" \
@@ -1093,18 +1095,18 @@ jobs:
           retry_wait_seconds: 15
           shell: bash
           command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allowCustom.py
-            python allowCustom.py
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/forcePresetPassword.py
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allowCustom.py
+            python allowCustom.py || exit 1
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/forcePresetPassword.py
             python forcePresetPassword.py
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/removeSetupServerTip.diff
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/removeSetupServerTip.diff
             git apply removeSetupServerTip.diff
             echo -n '${{ env.custom }}' > ./custom_.txt
 
       - name: apply theme colors
         shell: bash
         run: |
-          wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/themeColors.py
+          wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/themeColors.py
           python themeColors.py
           
       - name: change url to custom
@@ -1153,7 +1155,7 @@ jobs:
           retry_wait_seconds: 15
           shell: bash
           command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/xoffline.py
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/xoffline.py
             python xoffline.py
 
       - name: hide-cm
@@ -1165,7 +1167,7 @@ jobs:
           retry_wait_seconds: 15
           shell: bash
           command: |
-            wget https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/hidecm.diff
+            wget https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/hidecm.diff
             git apply hidecm.diff
         
       - name: removeNewVersionNotif
@@ -1459,7 +1461,7 @@ jobs:
         if: ${{ env.update_public_key != '' }}
         shell: bash
         run: |
-          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allow_custom_update.py
+          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allow_custom_update.py
           python3 allow_custom_update.py \
             --rustdesk-root . \
             --update-url "${{ env.downloadLink}}/api/version/latest" \
@@ -1631,7 +1633,7 @@ jobs:
         if: ${{ env.update_public_key != '' }}
         shell: bash
         run: |
-          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allow_custom_update.py
+          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allow_custom_update.py
           python3 allow_custom_update.py \
             --rustdesk-root . \
             --update-url "${{ env.downloadLink}}/api/version/latest" \

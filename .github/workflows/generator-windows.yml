@@ -21,6 +21,8 @@ on:
 
 
 env:
+  # EyeManage: ed25519 public key for the signed custom config (see .github/patches/allowCustom.py).
+  CONFIG_PUBKEY: "${{ vars.CONFIG_PUBKEY }}"
   SCITER_RUST_VERSION: "1.75" # https://github.com/rustdesk/rustdesk/discussions/7503, also 1.78 has ABI change which causes our sciter version not working, https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
   RUST_VERSION: "1.75" # sciter failed on m1 with 1.78 because of https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
   CARGO_NDK_VERSION: "3.1.2"
@@ -44,6 +46,19 @@ env:
   UPLOAD_ARTIFACT: 'true'
   SIGN_BASE_URL: "${{ secrets.SIGN_BASE_URL }}"
   STATUS_URL: "${{ secrets.GENURL }}/updategh"
+  # EyeManage Support: Authenticode via Azure Artifact Signing (account BigBrainSystems,
+  # North Europe). Login with OIDC against the app registration's federated credential
+  # for subject repo:Big-Brain-Systems-sas@321099669/rdgen-eyemanage@1483691597:environment:rustdesk-release,
+  # so there is no Azure secret in GitHub. These IDs are not secrets.
+  # Repository variable AZURE_SIGN=false switches back to the old SIGN_BASE_URL route
+  # (unsigned when that is not configured either). Anything else = Azure (default).
+  AZURE_SIGN: "${{ vars.AZURE_SIGN != 'false' }}"
+  AZURE_CLIENT_ID: 505ac203-9e7c-4bb2-a90f-5f77fe01ca32
+  AZURE_TENANT_ID: f358b89b-b364-437d-a47c-a44eea41cb39
+  AZURE_SUBSCRIPTION_ID: 0e86d453-3de2-4c6a-b9e4-b893a65e838f
+  AZURE_SIGN_ENDPOINT: https://neu.codesigning.azure.net
+  AZURE_SIGN_ACCOUNT: BigBrainSystems
+  AZURE_SIGN_PROFILE: "${{ vars.AZURE_SIGN_PROFILE || 'EyeManageStation' }}"
 
 
 jobs:
@@ -75,6 +90,15 @@ jobs:
     name: Build Windows
     needs: [build-RustDeskTempTopMostWindow, generate-bridge, setup]
     runs-on: ${{ matrix.job.os }}
+    # The OIDC subject carries this environment; the environment itself limits
+    # deployments to the master branch (Settings -> Environments -> rustdesk-release).
+    environment: rustdesk-release
+    permissions:
+      contents: read
+      id-token: write
+    # EyeManage Support: tells job release-windows whether there are files to release.
+    outputs:
+      support_release: ${{ steps.support_stage.outputs.ready }}
     strategy:
       fail-fast: false
       matrix:
@@ -159,7 +183,7 @@ jobs:
         if: ${{ env.update_public_key != '' }}
         shell: bash
         run: |
-          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allow_custom_update.py
+          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allow_custom_update.py
           python3 allow_custom_update.py \
             --rustdesk-root . \
             --update-url "${{ env.downloadLink}}/api/version/latest" \
@@ -338,18 +362,19 @@ jobs:
           retry_wait_seconds: 15
           shell: pwsh
           command: |
-            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allowCustom.py -OutFile allowCustom.py
+            Invoke-WebRequest -Uri https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/allowCustom.py -OutFile allowCustom.py
             python allowCustom.py
-            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/forcePresetPassword.py -OutFile forcePresetPassword.py
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Invoke-WebRequest -Uri https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/forcePresetPassword.py -OutFile forcePresetPassword.py
             python forcePresetPassword.py
             # Remove Setup Server Tip
-            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/removeSetupServerTip.diff -OutFile removeSetupServerTip.diff
+            Invoke-WebRequest -Uri https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/removeSetupServerTip.diff -OutFile removeSetupServerTip.diff
             git apply removeSetupServerTip.diff
 
       - name: apply theme colors
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/themeColors.py -OutFile themeColors.py
+          Invoke-WebRequest -Uri https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/themeColors.py -OutFile themeColors.py
           python themeColors.py
 
       - name: Patch remote printer port to spool file
@@ -536,7 +561,7 @@ jobs:
           retry_wait_seconds: 15
           shell: pwsh
           command: |
-            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/xoffline.py -OutFile xoffline.py
+            Invoke-WebRequest -Uri https://raw.githubusercontent.com/Big-Brain-Systems-sas/rdgen-eyemanage/refs/heads/master/.github/patches/xoffline.py -OutFile xoffline.py
             python xoffline.py
 
       - name: removeNewVersionNotif
@@ -573,7 +598,7 @@ jobs:
       - name: Checkout printer-adapter crate
         uses: actions/checkout@v7
         with:
-          repository: bryangerlach/rdgen
+          repository: Big-Brain-Systems-sas/rdgen-eyemanage
           ref: master
           path: ./temp-repo
 
@@ -674,13 +699,74 @@ jobs:
           name: topmostwindow-artifacts
           path: "./rustdesk"
       
+      # Inner binaries are signed before they are packed into the self-extracting
+      # exe and the msi, otherwise the installed/extracted files stay unsigned.
+      - name: Select inner binaries for Azure signing
+        id: inner_sign
+        if: env.AZURE_SIGN == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $all = Get-ChildItem -Path ./rustdesk -File | Where-Object { $_.Extension -in '.exe', '.dll' }
+          if (-not $all) { throw "No exe/dll found in ./rustdesk - build output missing" }
+          # Files that already carry a valid signature of their publisher keep it.
+          $todo = $all | Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' }
+          Write-Host "Top-level exe/dll: $($all.Count), to sign: $($todo.Count)"
+          $todo | ForEach-Object { Write-Host "  $($_.Name)" }
+          "files=$(($todo | ForEach-Object { $_.FullName }) -join ',')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      # Log in right before signing: the az CLI token from an OIDC login cannot be
+      # refreshed after the federated assertion expires, and the build above takes long.
+      - name: Azure login (OIDC) for inner binaries
+        if: env.AZURE_SIGN == 'true' && steps.inner_sign.outputs.files != ''
+        uses: azure/login@v3
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign inner binaries (Azure Artifact Signing)
+        if: env.AZURE_SIGN == 'true' && steps.inner_sign.outputs.files != ''
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ env.AZURE_SIGN_ENDPOINT }}
+          signing-account-name: ${{ env.AZURE_SIGN_ACCOUNT }}
+          certificate-profile-name: ${{ env.AZURE_SIGN_PROFILE }}
+          files: ${{ steps.inner_sign.outputs.files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+
+      - name: Verify inner signatures
+        if: env.AZURE_SIGN == 'true'
+        shell: pwsh
+        run: |
+          $bad = 0
+          Get-ChildItem -Path ./rustdesk -File | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object {
+            $s = Get-AuthenticodeSignature $_.FullName
+            '{0,-45} {1,-12} {2}' -f $_.Name, $s.Status, $s.SignerCertificate.Subject
+            if ($s.Status -ne 'Valid') { $bad++ }
+          }
+          if ($bad -gt 0) { Write-Error "$bad inner binaries without a valid Authenticode signature"; exit 1 }
+
       - name: zip dlls
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
           Compress-Archive -Path ./rustdesk/*.dll, ./rustdesk/*.exe -DestinationPath ./rustdesk/unsigned_files.zip -CompressionLevel Fastest
 
       - name: sign dlls
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: bash
         run: |
@@ -695,6 +781,7 @@ jobs:
           fi
 
       - name: unzip dlls
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -723,8 +810,8 @@ jobs:
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v3
 
+      # EyeManage: the msi installs and starts the service, so a missing msi fails the build.
       - name: Build msi
-        continue-on-error: true
         if: env.UPLOAD_ARTIFACT == 'true'
         env:
           APP_VERSION: ${{ inputs.app_version }}
@@ -742,19 +829,68 @@ jobs:
           } else {
             python preprocess.py --app-name "${{ env.appname }}" --arp -d ../../rustdesk
           }
+          if ($LASTEXITCODE -ne 0) { throw "preprocess.py failed ($LASTEXITCODE)" }
           nuget restore msi.sln
+          if ($LASTEXITCODE -ne 0) { throw "nuget restore failed ($LASTEXITCODE)" }
           msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { throw "msbuild failed ($LASTEXITCODE)" }
           cp ./Package/bin/x64/Release/en-us/Package.msi ../../SignOutput/rustdesk-latest.msi
           mv ./Package/bin/x64/Release/en-us/Package.msi ../../SignOutput/rustdesk.msi
           sha256sum ../../SignOutput/rustdesk.msi
 
+      - name: Azure login (OIDC) for installers
+        if: env.AZURE_SIGN == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign exe and msi (Azure Artifact Signing)
+        if: env.AZURE_SIGN == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ env.AZURE_SIGN_ENDPOINT }}
+          signing-account-name: ${{ env.AZURE_SIGN_ACCOUNT }}
+          certificate-profile-name: ${{ env.AZURE_SIGN_PROFILE }}
+          files-folder: ${{ github.workspace }}\SignOutput
+          files-folder-filter: exe,msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+
+      - name: Verify installer signatures
+        if: env.AZURE_SIGN == 'true'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path ./SignOutput/rustdesk.exe)) { Write-Error "SignOutput/rustdesk.exe missing"; exit 1 }
+          if (-not (Test-Path ./SignOutput/rustdesk.msi)) { Write-Error "SignOutput/rustdesk.msi missing - the msi (service install) is required"; exit 1 }
+          $bad = 0
+          Get-ChildItem -Path ./SignOutput -File | Where-Object { $_.Extension -in '.exe', '.msi' } | ForEach-Object {
+            $s = Get-AuthenticodeSignature $_.FullName
+            '{0,-30} {1,-12} {2}' -f $_.Name, $s.Status, $s.SignerCertificate.Subject
+            if ($s.Status -ne 'Valid') { $bad++ }
+          }
+          if ($bad -gt 0) { Write-Error "$bad installers without a valid Authenticode signature"; exit 1 }
+
       - name: zip exe and msi
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
           Compress-Archive -Path ./SignOutput/*.exe, ./SignOutput/*.msi -DestinationPath ./SignOutput/unsigned_files.zip -CompressionLevel Fastest
 
       - name: sign exe and msi
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: bash
         run: |
@@ -769,6 +905,7 @@ jobs:
           fi
 
       - name: unzip exe and msi
+        if: env.AZURE_SIGN != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -794,8 +931,11 @@ jobs:
           retry_wait_seconds: 15
           shell: bash
           command: |
-            curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.exe" -F "uuid=${{ env.uuid }}" ${{ secrets.GENURL }}/save_custom_client
-            curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.msi" -F "uuid=${{ env.uuid }}" ${{ secrets.GENURL }}/save_custom_client || true
+            # EyeManage: a rejected upload (e.g. 403 invalid build token) or missing msi
+            # upload must fail the job; set -e so a failing exe upload is not masked.
+            set -e
+            curl -i --fail-with-body -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.exe" -F "uuid=${{ env.uuid }}" ${{ secrets.GENURL }}/save_custom_client
+            curl -i --fail-with-body -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.msi" -F "uuid=${{ env.uuid }}" ${{ secrets.GENURL }}/save_custom_client
 
       - name: send file to api server
         if: ${{ env.rdgen == 'false' }}
@@ -808,6 +948,87 @@ jobs:
           command: |
             curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.exe" ${{ env.apiServer }}/api/save_custom_client
             curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.msi" ${{ env.apiServer }}/api/save_custom_client || true
+
+      # EyeManage Support: stage the signed installers for job release-windows. Runs AFTER the
+      # upload to rdgen, so that upload never depends on the release. Fixed asset names.
+      # SHA256SUMS in text format ("<hash>  <name>"): sha256sum under MSYS defaults to binary
+      # mode ("<hash> *<name>"), so force --text, normalise, and check every line.
+      - name: Stage EyeManage Support release files
+        id: support_stage
+        if: env.AZURE_SIGN == 'true' && env.appname == 'EyeManageSupport'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rel="$RUNNER_TEMP/support-release"
+          rm -rf "$rel" && mkdir -p "$rel"
+          cp "./SignOutput/${{ env.filename }}.exe" "$rel/EyeManageSupport-install.exe"
+          cp "./SignOutput/${{ env.filename }}.msi" "$rel/EyeManageSupport.msi"
+          cd "$rel"
+          sha256sum --text EyeManageSupport-install.exe EyeManageSupport.msi \
+            | sed -E 's/^([0-9a-f]{64}) [ *]/\1  /' > SHA256SUMS
+          cat SHA256SUMS
+          [ "$(wc -l < SHA256SUMS)" -eq 2 ] || { echo "::error::SHA256SUMS must have 2 lines"; exit 1; }
+          if grep -vqE '^[0-9a-f]{64}  EyeManageSupport(-install\.exe|\.msi)$' SHA256SUMS; then
+            echo "::error::SHA256SUMS has a line that is not '<sha256>  <name>'"; exit 1
+          fi
+          sha256sum -c --strict SHA256SUMS
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload EyeManage Support release files
+        if: steps.support_stage.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: eyemanage-support-release
+          path: ${{ runner.temp }}/support-release/
+          if-no-files-found: error
+          retention-days: 1
+
+  # EyeManage Support: DRAFT release with the signed Windows installers. Separate job so that
+  # only this job (no build, no secrets, no Azure) holds contents: write.
+  # eyemanage/macos/sign-notarize.sh --release <tag> adds the notarized dmg and publishes it;
+  # web1 (eyemanage/web1/fetch-support-release.sh) only picks up published releases.
+  # Tag support-<version>-<run_number>-<run_attempt>: unique per attempt, so a re-run never
+  # mixes its installers into the (possibly half-filled) draft of an earlier attempt.
+  release-windows:
+    name: Draft release EyeManage Support
+    needs: [build-for-windows-flutter]
+    if: needs.build-for-windows-flutter.outputs.support_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@v8
+        with:
+          name: eyemanage-support-release
+          path: support-release
+
+      - name: Check SHA256SUMS
+        working-directory: support-release
+        run: |
+          set -euo pipefail
+          ls -l
+          if grep -vqE '^[0-9a-f]{64}  EyeManageSupport(-install\.exe|\.msi)$' SHA256SUMS; then
+            echo "::error::SHA256SUMS has a line that is not '<sha256>  <name>'"; exit 1
+          fi
+          [ "$(wc -l < SHA256SUMS)" -eq 2 ] || { echo "::error::SHA256SUMS must have 2 lines"; exit 1; }
+          sha256sum -c --strict SHA256SUMS
+
+      - name: Create draft release
+        working-directory: support-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION_IN: ${{ inputs.app_version || inputs.version }}
+        run: |
+          set -euo pipefail
+          ver="$(printf '%s' "$APP_VERSION_IN" | tr -c 'A-Za-z0-9._-' '-')"
+          tag="support-${ver}-${{ github.run_number }}-${{ github.run_attempt }}"
+          gh release create "$tag" --repo "${{ github.repository }}" --draft \
+            --target "${{ github.sha }}" \
+            --title "EyeManage Support $ver (build ${{ github.run_number }}.${{ github.run_attempt }})" \
+            --notes "Windows: Authenticode (Azure Artifact Signing), run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}. macOS-dmg volgt via sign-notarize.sh --release $tag." \
+            EyeManageSupport-install.exe EyeManageSupport.msi SHA256SUMS
+          echo "::notice::Draft release $tag created; finish with: sign-notarize.sh <dmg> <out> --release $tag"
 
   cleanup:
     needs: [build-for-windows-flutter]
