@@ -30,6 +30,9 @@ Wat in de workflows is aangepast (t.o.v. upstream):
 - `.github/patches/allowCustom.py` laat de handtekeningcontrole van RustDesk op `custom_.txt`
   **staan** en vervangt alleen de ingebouwde sleutel door repo-variabele `CONFIG_PUBKEY`;
   ontbreekt of klopt die niet, dan faalt de build (alle generator-workflows);
+- `.github/patches/failClosed.py` (Windows en macOS, direct na `allowCustom.py`): zonder
+  geldige, door ons ondertekende `custom_.txt` start de client **niet** (fail-closed, PRESET
+  *Hoe rdgen de instellingen doorgeeft*);
 - `generator-windows.yml` zet na het signeren én na de upload naar rdgen de installers klaar als
   artifact; de aparte job **`release-windows`** (alleen die job heeft `contents: write`) maakt
   daar een **draft release** `support-<versie>-<run>-<poging>` van met
@@ -333,10 +336,30 @@ De runners hebben geen inloggegevens, dus vier paden staan zonder basic-auth ope
 **Eigen `custom_.txt` (misbruik van de client) is dicht.** De client controleert de
 handtekening op `custom_.txt` tegen onze publieke sleutel (`CONFIG_PUBKEY`, ingebakken bij de
 build). Een zelfgemaakte of gewijzigde `custom_.txt` naast de exe of in de app-bundel (bv.
-met een andere server, uitgaande verbindingen of een vast wachtwoord) wordt genegeerd: de
-client start dan zonder custom-instellingen, als standaard RustDesk, niet met andermans
-instellingen. Wie de private sleutel op appl1 heeft, kan wel een geldige config maken; zie
-*Config-sleutel bewaren* in stap 4.
+met een andere server, uitgaande verbindingen of een vast wachtwoord) wordt niet toegepast,
+en door de fail-closed-patch **start de client dan helemaal niet** (ook niet als dienst); dat
+geldt ook als `custom_.txt` is verwijderd. Wie de private sleutel op appl1 heeft, kan wel een
+geldige config maken; zie *Config-sleutel bewaren* in stap 4.
+
+Wat fail-closed in de praktijk betekent:
+- Melding en log: bij een start door een persoon (dubbelklik, installer) een venster *"EyeManageSupport
+  kan niet starten … Installeer EyeManageSupport opnieuw!"*; bij `--service`, `--server`,
+  `--tray`, `--cm` alleen de log. Omdat de app-naam pas uit de config komt, staat die log in de
+  **RustDesk**-logmap (Windows: `%APPDATA%\RustDesk\log\`, voor de dienst
+  `C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\log\`; macOS:
+  `~/Library/Logs/RustDesk/`, voor de daemon `/var/root/Library/Logs/RustDesk/`), regel `Fail-closed: custom client config missing or invalid`.
+- Exitcode 78. De Windows-dienst en de macOS-daemon (launchd, KeepAlive) proberen het
+  telkens opnieuw; dat blijft falen tot er een geldige installatie staat.
+- Verwijderen via de MSI (Programma's en onderdelen) werkt altijd; verwijderen via
+  `EyeManageSupport.exe --uninstall` niet als `custom_.txt` weg of ongeldig is. Gebruik voor
+  uitrol en verwijderen dus bij voorkeur de MSI.
+- Niet afgedekt door fail-closed (bestaand gedrag van RustDesk op Windows, open punt voor
+  Richard): de server, sleutel en api-server zijn ook in te stellen via de **naam van de exe**
+  (`…host=<server>,key=<sleutel>….exe`, `src/platform/windows.rs:2174-2181`), en die wint van
+  de override uit `custom_.txt` (`src/common.rs:797`, `:1255`, `:1289`, `:2160`). Wie de
+  geïnstalleerde exe kan hernoemen (beheerder) of de installer hernoemd laat starten, kan de
+  client zo naar een andere server sturen. Dichtzetten verandert het verbindingsgedrag en is
+  daarom niet gedaan.
 
 **Releases.** Alleen job *release-windows* heeft `contents: write`; die bouwt niets, krijgt
 geen secrets en geen Azure-toegang, en zet alleen de artifacts van de build-job in een draft.
@@ -367,4 +390,17 @@ Overige maatregelen:
   en op wijzigingen in `.github/patches/` (die komen in elke build).
 - **RustDesk-versie:** het formulier biedt 1.5.3/1.5.1/1.5.0/nightly (`rdgenerator/forms.py:23`).
   Nieuwe versie = eerst testbuild en PRESET-sleutels nalopen (sleutels staan in
-  `libs/base/src/config/keys.rs`).
+  `libs/base/src/config/keys.rs`). Daarnaast bij elke nieuwe versie:
+  - `allowCustom.py` en `failClosed.py` falen hard als de bron is veranderd (patroon niet
+    precies één keer gevonden). Dan in de nieuwe bron nakijken: `load_custom_client()` en
+    `read_custom_client()` in `src/common.rs` (nog steeds `get_rs_pk(KEY)` + `sign::verify`,
+    vier foutpaden), en de aanroepen in `src/core_main.rs`, `src/service.rs` en
+    `src/flutter_ffi.rs`; daarna de patch bijwerken.
+  - Nieuwe ingangen zoeken: `grep -rn "load_custom_client\|read_custom_client\|fn main" src`
+    en `grep -n "\[\[bin\]\]" -A2 Cargo.toml`. Elk nieuw programma of `main` dat RustDesk
+    draait zonder `core_main()` moet ook `enforce_custom_client` krijgen.
+  - Controleren dat de exe-installatie (`install_me`/`copy_raw_cmd` in
+    `src/platform/windows.rs`) nog de hele map kopieert en dat `res/msi/preprocess.py` nog
+    alle bestanden uit de distributiemap opneemt; anders start de geïnstalleerde client niet.
+  - Testbuild: zonder `custom_.txt` moet de client weigeren (venster + exitcode 78), met de
+    echte `custom_.txt` normaal starten, ook na installatie (dienst draait).

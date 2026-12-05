@@ -23,8 +23,27 @@ Regels in rdgen zelf: `rdgenerator/views.py` in deze repo.
   alleen `KEY` door repo-variabele `CONFIG_PUBKEY`; ontbreekt of klopt die niet, dan faalt de
   build. rdgen tekent met PyNaCl `SigningKey.sign()` (ook combined mode) en codeert met
   `base64.b64encode` (STANDARD): dat is precies wat de client verwacht, geen omgekeerde of
-  URL-safe base64. Een custom_.txt die niet met onze private sleutel is ondertekend, negeert de
-  client volledig (`log::error!("Failed to dec custom client config")` en `return`).
+  URL-safe base64. Een custom_.txt die niet met onze private sleutel is ondertekend, wordt niet
+  toegepast (`log::error!("Failed to dec custom client config")`).
+- **Fail-closed** (besluit Richard, patch `.github/patches/failClosed.py`, draait direct na
+  `allowCustom.py` in `generator-windows.yml` en `generator-macos.yml`): ontbreekt
+  `custom_.txt`, is hij onleesbaar, geen base64, verkeerd ondertekend of geen JSON, dan
+  **start de client niet**. `read_custom_client()`/`load_custom_client()` geven daarvoor een
+  `bool` terug; `enforce_custom_client()` logt, toont bij een start door een persoon (zonder
+  argumenten of met `--install`) een melding, en stopt met exitcode 78. Aangeroepen in
+  `core_main()` (`src/core_main.rs:49`: GUI, `--service`, `--server`, `--tray`, `--cm`,
+  `--install`, `--portable-service`, … op Windows via `flutter/windows/runner/main.cpp:58`, op
+  macOS via `MainFlutterWindow.swift:59`), in de aparte macOS-daemon (`src/service.rs:9`) en in
+  Flutter `initialize()` op desktop (`src/flutter_ffi.rs:51`). De zelfuitpakker
+  (`libs/portable`) pakt alleen uit en start daarna de client, die zelf controleert. Aan de
+  instellingen die bij een geldige config worden toegepast verandert niets.
+- `custom_.txt` gaat mee naar de installatiemap: exe-installatie kopieert de hele uitgepakte map
+  (`XCOPY … /E`, `src/platform/windows.rs:1509-1519`, aangeroepen in `install_me` `:1812`); de
+  MSI neemt elk bestand uit `rustdesk/` op als component in dezelfde map als de exe
+  (`res/msi/preprocess.py:161-196`, `ComponentGroup Directory="INSTALLFOLDER_INNER"`
+  `res/msi/Package/Components/RustDesk.wxs:148`), en de dienst start
+  `[INSTALLFOLDER_INNER]<app>.exe --service` (`RustDesk.wxs:18`). macOS: in de app-bundel,
+  `Contents/Resources/custom_.txt`.
 - De bestandsnaam blijft `custom_.txt` (de patch hernoemt `custom.txt` in de bron, zoals
   upstream): de build-steps en `macos/sign-notarize.sh` gebruiken die naam. Met de handtekening
   is de naam geen beveiligingsgrens meer.
